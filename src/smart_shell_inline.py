@@ -85,7 +85,7 @@ class FrequencyCompleter(Completer):
             yield Completion(
                 cmd,
                 start_position=-len(text_before_cursor),
-                display_meta=f"used {count} times"   # shows extra info on the right
+                display_meta=f"{count}x"   # shows extra info on the right
             )
 
 # ---------- The main loop ----------
@@ -111,7 +111,7 @@ def main():
             )
         except KeyboardInterrupt:
             # Ctrl+C pressed – just start a new line
-            continue
+            break
         except EOFError:
             # Ctrl+D pressed – exit
             break
