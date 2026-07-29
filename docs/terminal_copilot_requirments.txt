@@ -1,0 +1,34 @@
+# Owl Terminal AI - Requirements
+
+
+# System Requirements
+
+
+Python >= 3.10
+Linux (Ubuntu recommended)
+Bash Shell
+
+
+# External Dependency
+
+
+Ollama (installed and available in PATH)
+
+
+# Required AI Model
+
+
+elev8labshq/owl
+
+
+# Python Standard Library Modules Used
+
+
+subprocess
+shutil
+shlex
+sys
+os
+readline
+atexit
+
