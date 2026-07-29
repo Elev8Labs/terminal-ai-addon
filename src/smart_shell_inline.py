@@ -52,6 +52,9 @@ def execute_command(full_command, db):
     else:
         try:
             subprocess.run(full_command, shell=True)
+        except KeyboardInterrupt:
+            # Catch Ctrl+C and stop the crash
+            print("\nCommand interrupted by user (Ctrl+C).")
         except Exception:
             pass
         db[cmd_name] = db.get(cmd_name, 0) + 1
