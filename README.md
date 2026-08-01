@@ -135,28 +135,6 @@ git clone https://github.com/<your-username>/terminal-ai-addon.git
 
 cd terminal-ai-addon
 
----
-
-# Example
-
-### Input
-
-```bash
-git push origin main
-```
-
-### AI Response
-
-```text
-The command attempts to push your local "main" branch to the remote repository named "origin".
-
-Possible Issue:
-Authentication failed.
-
-Suggested Fix:
-Check your Git credentials or generate a Personal Access Token.
-```
-
 \---
 
 # Why Terminal AI Add-on?
@@ -212,7 +190,7 @@ Their work has inspired and enabled this project.
 
 **Project:** Terminal AI Add-on
 
-### Team ELEV8
+### Team Elev8Labs
 
 Responsible for the design, development, and continued growth of Terminal AI Add-on, including:
 
