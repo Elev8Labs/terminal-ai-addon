@@ -135,6 +135,8 @@ git clone https://github.com/<your-username>/terminal-ai-addon.git
 
 cd terminal-ai-addon
 
+```
+
 \---
 
 # Why Terminal AI Add-on?
