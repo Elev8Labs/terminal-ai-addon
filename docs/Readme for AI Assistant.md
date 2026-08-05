@@ -1,4 +1,4 @@
-# 🦉 Owl — Local AI Terminal Copilot
+# 🦉 Owl — Local AI Terminal Assistant
 
 > **Learn Linux without leaving the terminal.**
 
@@ -38,31 +38,6 @@ The long-term vision is to support three learning levels:
 
 ---
 
-## How It Works
-
-```text
-User Input
-     │
-     ▼
-Command?
- ┌───┴────┐
- │        │
-Yes      No
- │        │
-Execute   AI Chat
- │        │
-Capture Output
- │
- ▼
-Build Prompt
- │
- ▼
-Ollama
- │
- ▼
-Explanation
-```
-
 ---
 
 ## Installation
@@ -75,7 +50,7 @@ Explanation
 Clone the repository and run:
 
 ```bash
-python owl.py
+python main.py
 ```
 
 On startup, Owl automatically checks whether the required model is available. If it's missing, it downloads it automatically.

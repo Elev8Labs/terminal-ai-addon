@@ -131,10 +131,28 @@ Benefits include:
 # Installation
 
 ```bash
-git clone https://github.com/<your-username>/terminal-ai-addon.git
+git clone https://github.com/Elev8Labs/terminal-ai-addon.git
 
 cd terminal-ai-addon
 
+```
+# Install Dependency
+
+```bash
+pip install prompt_toolkit
+```
+# Execution
+
+```bash
+python main.py
+``` 
+or
+```bash
+py main.py
+```
+or
+```bash
+python3 main.py
 ```
 
 \---
