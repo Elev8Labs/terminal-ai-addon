@@ -12,11 +12,7 @@ from recommendation_engine import FrequencyCompleter, record_command_usage
 
 
 
-import os
 import platform
-import shutil
-import subprocess
-import sys
 
 
 def ensure_ollama():
@@ -35,7 +31,7 @@ def ensure_ollama():
     try:
         # Linux
         if system == "Linux":
-            subprocess.run(
+            sp.run(
                 ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"],
                 check=True
             )
@@ -49,7 +45,7 @@ def ensure_ollama():
                 "OllamaSetup.exe"
             )
 
-            subprocess.run([
+            sp.run([
                 "powershell",
                 "-Command",
                 f'Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" '
@@ -58,16 +54,13 @@ def ensure_ollama():
 
             print("[INFO] Running Ollama installer...")
 
-            subprocess.run(
-                [installer],
-                check=True
-            )
+            sp.run([installer],check=True)
 
         else:
             print(f"[ERROR] Unsupported operating system: {system}")
             return False
 
-    except subprocess.CalledProcessError as e:
+    except sp.CalledProcessError as e:
         print(f"[ERROR] Failed to install Ollama: {e}")
         return False
 
