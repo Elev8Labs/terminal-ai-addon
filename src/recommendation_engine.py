@@ -1,6 +1,25 @@
 import json
 import os
+import subprocess
+import sys
+
+def ensure_prompt_toolkit():
+    try:
+        from prompt_toolkit.completion import Completer, Completion
+    except ImportError:
+        print("[INFO] prompt_toolkit not found.")
+        print("[INFO] Installing prompt_toolkit...")
+        subprocess.check_call([
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "prompt_toolkit"
+        ])
+
+ensure_prompt_toolkit()
 from prompt_toolkit.completion import Completer, Completion
+
 
 IS_WINDOWS = os.name == "nt"
 

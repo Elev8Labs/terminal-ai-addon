@@ -10,6 +10,79 @@ from prompt_toolkit.styles import Style
 
 from recommendation_engine import FrequencyCompleter, record_command_usage
 
+
+
+import os
+import platform
+import shutil
+import subprocess
+import sys
+
+
+def ensure_ollama():
+    """Check whether Ollama is installed, and install it if needed."""
+
+    # Check if Ollama is already available
+    if shutil.which("ollama"):
+        print("[OK] Ollama is already installed.")
+        return True
+
+    print("[INFO] Ollama was not found.")
+    print("[INFO] Installing Ollama...")
+
+    system = platform.system()
+
+    try:
+        # Linux
+        if system == "Linux":
+            subprocess.run(
+                ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"],
+                check=True
+            )
+
+        # Windows
+        elif system == "Windows":
+            print("[INFO] Downloading Ollama installer...")
+
+            installer = os.path.join(
+                os.environ.get("TEMP", "."),
+                "OllamaSetup.exe"
+            )
+
+            subprocess.run([
+                "powershell",
+                "-Command",
+                f'Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" '
+                f'-OutFile "{installer}"'
+            ], check=True)
+
+            print("[INFO] Running Ollama installer...")
+
+            subprocess.run(
+                [installer],
+                check=True
+            )
+
+        else:
+            print(f"[ERROR] Unsupported operating system: {system}")
+            return False
+
+    except subprocess.CalledProcessError as e:
+        print(f"[ERROR] Failed to install Ollama: {e}")
+        return False
+
+    # Check again after installation
+    if shutil.which("ollama"):
+        print("[OK] Ollama installed successfully.")
+        return True
+
+    print("[ERROR] Ollama installation finished, but it could not be found.")
+    print("[INFO] You may need to restart your terminal.")
+    return False
+
+
+
+
 # Owl Configuration
 MODEL_NAME = "elev8labshq/owl"
 owl_enabled = True
@@ -81,7 +154,9 @@ exit          Exit Owl
 
 def start_ai_assistant():
     global owl_enabled, last_command, last_output
-
+    
+    if not ensure_ollama():
+        sys.exit(1)
     ensure_model()
     show_welcome()
 
