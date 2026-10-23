@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fallback if the OWL shell function is not loaded.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if command -v python3 >/dev/null 2>&1; then
+  PY=python3
+else
+  PY=python
+fi
+ROOT="$("$PY" -c "import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))" "$0" 2>/dev/null || echo "$ROOT")"
+echo "Owl has to attach to this shell, not replace it."
+echo "Install with:  $PY \"$ROOT/install.py\""
+echo "Or load it now:  source \"$ROOT/shell/owl_init.sh\""
+echo "Then type:  owl"
+exit 1
