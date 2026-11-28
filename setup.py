@@ -54,16 +54,56 @@ def check_prerequisites():
         sys.exit(1)
 
 
+def _has_pil_imagetk(python_exe: str) -> bool:
+    try:
+        res = subprocess.run(
+            [python_exe, "-c", "from PIL import Image, ImageEnhance, ImageTk"],
+            capture_output=True,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def setup_dependencies(python_exe):
     print("\n[2/5] Verifying Dependencies & Vector Database...")
     req_file = os.path.join(SCRIPT_DIR, "requirements.txt")
+    active_python = python_exe
+
     if os.path.isfile(req_file):
-        try:
-            print("  Installing/verifying required packages (Pillow, etc.)...")
-            subprocess.run([python_exe, "-m", "pip", "install", "-q", "-r", req_file], check=True)
-            print("  ✓ Python dependencies up to date")
-        except Exception as exc:
-            print(f"  Notice: pip install completed with notice: {exc}")
+        print("  Installing/verifying required packages (Pillow, etc.)...")
+        if not _has_pil_imagetk(active_python):
+            # Try standard pip install first
+            res = subprocess.run(
+                [active_python, "-m", "pip", "install", "-q", "-r", req_file],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0 or not _has_pil_imagetk(active_python):
+                # On modern Linux (PEP 668 / Ubuntu/Debian), create an isolated .venv inheriting system tkinter
+                venv_dir = os.path.join(SCRIPT_DIR, ".venv")
+                venv_py = os.path.join(venv_dir, "Scripts" if is_windows() else "bin", "python.exe" if is_windows() else "python")
+                try:
+                    if not os.path.isfile(venv_py):
+                        subprocess.run([active_python, "-m", "venv", "--system-site-packages", venv_dir], check=True, capture_output=True)
+                    subprocess.run([venv_py, "-m", "pip", "install", "-q", "--force-reinstall", "-r", req_file], check=True, capture_output=True)
+                    if _has_pil_imagetk(venv_py):
+                        active_python = venv_py
+                except Exception:
+                    # Fallback for Debian/Ubuntu without python3-venv
+                    if not is_windows():
+                        subprocess.run(
+                            [active_python, "-m", "pip", "install", "-q", "--break-system-packages", "--force-reinstall", "-r", req_file],
+                            capture_output=True,
+                        )
+
+        if _has_pil_imagetk(active_python):
+            print("  ✓ Python dependencies & Pillow ImageTk verified")
+        else:
+            print("  Notice: Pillow ImageTk not found (Owl will run in clean dark mode without PNG watermark).")
+            if not is_windows():
+                print("          Optional: install full watermark support via: sudo apt-get install -y python3-pil.imagetk")
 
     # Verify RAG Database
     db_file = os.path.join(SCRIPT_DIR, "data", "python_rag.db")
@@ -77,6 +117,8 @@ def setup_dependencies(python_exe):
             print("  ✓ Vector database generated successfully")
         except Exception as exc:
             print(f"  Notice: Offline database initialization: {exc}")
+
+    return active_python
 
 
 def safe_input(prompt: str, default: str = "") -> str:
@@ -459,7 +501,7 @@ def main():
 
     python_exe = sys.executable
     check_prerequisites()
-    setup_dependencies(python_exe)
+    python_exe = setup_dependencies(python_exe)
     model = configure_model(auto_yes=args.yes, is_update=args.update)
     configure_shell_integration(python_exe, model)
     run_self_diagnostics()

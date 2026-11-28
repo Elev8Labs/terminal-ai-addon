@@ -8,7 +8,14 @@ import threading
 import tkinter as tk
 from tkinter import font as tkfont
 
-from PIL import Image, ImageEnhance, ImageTk
+try:
+    from PIL import Image, ImageEnhance, ImageTk
+    HAS_PIL_TK = True
+except Exception:
+    Image = None
+    ImageEnhance = None
+    ImageTk = None
+    HAS_PIL_TK = False
 
 from ai_assistant import SessionMemory, ensure_model, get_model_name, stream_chat
 from consent import require_runtime
@@ -84,6 +91,8 @@ def rounded_rect_points(x1, y1, x2, y2, radius=18):
 
 
 def make_cover(path, brightness, alpha_scale=1.0):
+    if not HAS_PIL_TK or Image is None:
+        return None
     if not path or not os.path.isfile(path):
         return Image.new("RGBA", (512, 512), (0, 0, 0, 0))
     try:
@@ -256,21 +265,22 @@ class OwlWindow:
     def draw_background(self):
         width = max(self.canvas.winfo_width(), 1)
         height = max(self.canvas.winfo_height(), 1)
-        size = max(1, min(width, height))
-        image = self.cover_src.copy()
-        image.thumbnail((size, size), Image.Resampling.LANCZOS)
-        self.cover_photo = ImageTk.PhotoImage(image)
-        if self.bg_item:
-            self.canvas.coords(self.bg_item, width / 2, height / 2)
-            self.canvas.itemconfigure(self.bg_item, image=self.cover_photo)
-        else:
-            self.bg_item = self.canvas.create_image(
-                width / 2,
-                height / 2,
-                image=self.cover_photo,
-                anchor="center",
-            )
-        self.canvas.tag_lower(self.bg_item)
+        if HAS_PIL_TK and self.cover_src is not None and Image is not None and ImageTk is not None:
+            size = max(1, min(width, height))
+            image = self.cover_src.copy()
+            image.thumbnail((size, size), Image.Resampling.LANCZOS)
+            self.cover_photo = ImageTk.PhotoImage(image)
+            if self.bg_item:
+                self.canvas.coords(self.bg_item, width / 2, height / 2)
+                self.canvas.itemconfigure(self.bg_item, image=self.cover_photo)
+            else:
+                self.bg_item = self.canvas.create_image(
+                    width / 2,
+                    height / 2,
+                    image=self.cover_photo,
+                    anchor="center",
+                )
+            self.canvas.tag_lower(self.bg_item)
         if self.ready_item:
             self.canvas.coords(self.ready_item, width / 2, height * 0.74)
             self.canvas.tag_raise(self.ready_item)

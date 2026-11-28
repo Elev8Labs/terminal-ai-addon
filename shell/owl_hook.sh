@@ -17,8 +17,14 @@ _owl_root() {
 }
 
 _owl_python() {
-    if [[ -n "${OWL_PYTHON:-}" ]]; then
+    if [[ -n "${OWL_PYTHON:-}" && -x "${OWL_PYTHON}" ]]; then
         printf '%s' "$OWL_PYTHON"
+        return
+    fi
+    local root
+    root="$(_owl_root)"
+    if [[ -x "${root}/.venv/bin/python" ]]; then
+        printf '%s' "${root}/.venv/bin/python"
         return
     fi
     if command -v python3 >/dev/null 2>&1; then
@@ -177,9 +183,12 @@ _owl_activate() {
         >/dev/null 2>>"${OWL_SESSION_DIR}/sidecar.err" &
     echo $! > "${OWL_SESSION_DIR}/sidecar.pid"
     disown $! 2>/dev/null || true
-    sleep 0.2
+    sleep 0.35
     if ! kill -0 "$(cat "${OWL_SESSION_DIR}/sidecar.pid")" 2>/dev/null; then
         echo "🦉 Owl window failed to open. See ${OWL_SESSION_DIR}/sidecar.err"
+        if [[ -s "${OWL_SESSION_DIR}/sidecar.err" ]]; then
+            tail -n 6 "${OWL_SESSION_DIR}/sidecar.err"
+        fi
         unset OWL_SESSION_DIR
         return 1
     fi
