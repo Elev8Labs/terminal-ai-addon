@@ -10,7 +10,7 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageEnhance, ImageTk
 
-from ai_assistant import SessionMemory, ensure_model, stream_chat
+from ai_assistant import SessionMemory, ensure_model, get_model_name, stream_chat
 from consent import require_runtime
 from paths import is_windows, project_root
 
@@ -540,9 +540,10 @@ class OwlWindow:
             ok, message = ensure_model()
             if ok:
                 self.model_ready.set()
+                self.ui_queue.put(("ready", f"READY: {get_model_name().upper()}"))
             else:
-                self.ui_queue.put(("ready", message.upper()))
-                self.ui_queue.put(("add", message, "err"))
+                self.ui_queue.put(("ready", "OFFLINE"))
+                self.ui_queue.put(("add", f"{message}\nTip: Run 'ollama serve' or start LM Studio (port 1234).", "err"))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -583,8 +584,14 @@ class OwlWindow:
                 self.handle_terminal(event)
 
     def wait_for_model(self):
-        if not self.model_ready.wait(timeout=180):
-            self.ui_queue.put(("add", "Owl is still starting. Try again in a moment.", "err"))
+        if not self.model_ready.is_set():
+            # Dynamically re-check! If the user started Ollama or pulled a model while the window was open, connect immediately!
+            ok, message = ensure_model()
+            if ok:
+                self.model_ready.set()
+                self.ui_queue.put(("ready", f"READY: {get_model_name().upper()}"))
+                return True
+            self.ui_queue.put(("add", f"{message}\nTip: Run 'ollama serve' or start LM Studio (port 1234).", "err"))
             return False
         return True
 

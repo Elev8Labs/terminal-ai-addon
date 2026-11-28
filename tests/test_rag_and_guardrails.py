@@ -86,5 +86,26 @@ class TestRAGEngine(unittest.TestCase):
         self.assertIn("PEP 695", context)
 
 
+class TestModelMatching(unittest.TestCase):
+    def test_match_model_variations(self):
+        from ai_assistant import match_model
+
+        available = ["qwen3:8b", "llama3.2:3b", "codellama:7b"]
+
+        # Exact match
+        self.assertEqual(match_model("qwen3:8b", available), "qwen3:8b")
+
+        # Hyphen vs colon normalization
+        self.assertEqual(match_model("qwen3-8b", available), "qwen3:8b")
+
+        # Base name match
+        self.assertEqual(match_model("qwen3", available), "qwen3:8b")
+        self.assertEqual(match_model("llama3.2", available), "llama3.2:3b")
+
+        # Fallback to available model when requested is missing
+        self.assertEqual(match_model("qwen2.5-coder:14b", available), "qwen3:8b")
+        self.assertEqual(match_model("nonexistent-model", available), "qwen3:8b")
+
+
 if __name__ == "__main__":
     unittest.main()

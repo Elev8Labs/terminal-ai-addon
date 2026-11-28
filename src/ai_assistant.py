@@ -1,7 +1,9 @@
 import json
 import os
+import shutil
 import subprocess as sp
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -10,7 +12,7 @@ from guardrails import check_courtesy, format_guardrail_prompt, validate_input
 from paths import is_windows, load_config
 from rag_engine import RAGRetriever
 
-DEFAULT_MODEL = "qwen3-8b"
+DEFAULT_MODEL = "qwen2.5-coder:7b"
 MAX_MODEL_OUTPUT = 4000
 MAX_ACTIONS_IN_PROMPT = 40
 MAX_CHAT_MESSAGES = 30
@@ -66,35 +68,160 @@ def _local_opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def find_ollama() -> str:
+    """Finds the Ollama executable on the system and ensures its directory is in PATH."""
+    found = shutil.which("ollama")
+    if found:
+        return found
+    if is_windows():
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"),
+            r"C:\Program Files\Ollama\ollama.exe",
+        ]
+        for c in candidates:
+            if os.path.isfile(c):
+                d = os.path.dirname(c)
+                if d not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                return c
+    else:
+        for c in ("/usr/local/bin/ollama", "/usr/bin/ollama", os.path.expanduser("~/.local/bin/ollama")):
+            if os.path.isfile(c):
+                d = os.path.dirname(c)
+                if d not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                return c
+    return ""
+
+
+def ensure_ollama_daemon() -> bool:
+    """If Ollama is installed but its background service on port 11434 is not running, auto-start it."""
+    # Check if already active
+    try:
+        req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/version")
+        with _local_opener().open(req, timeout=1.0) as resp:
+            if resp.status == 200:
+                return True
+    except Exception:
+        pass
+
+    ollama_bin = find_ollama()
+    if not ollama_bin:
+        return False
+
+    try:
+        flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+        sp.Popen(
+            [ollama_bin, "serve"],
+            creationflags=flags,
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+        )
+        for _ in range(8):
+            time.sleep(0.5)
+            try:
+                req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/version")
+                with _local_opener().open(req, timeout=1.0) as resp:
+                    if resp.status == 200:
+                        return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return False
+
+
+def match_model(target: str, available: list) -> str:
+    """Intelligently matches a requested model against available local models,
+    handling colons, hyphens, prefixes, tags, and falling back safely.
+    """
+    if not available:
+        return target or DEFAULT_MODEL
+    if not target:
+        return available[0]
+
+    # 1. Exact match
+    if target in available:
+        return target
+
+    # 2. Normalized match (colons vs hyphens vs case)
+    target_norm = target.lower().replace("-", ":")
+    for m in available:
+        if m.lower().replace("-", ":") == target_norm:
+            return m
+
+    # 3. Base name match (e.g., 'qwen3' matching 'qwen3:8b' or 'qwen3:latest')
+    target_base = target.split(":")[0].split("-")[0].lower()
+    for m in available:
+        m_base = m.split(":")[0].split("-")[0].lower()
+        if target_base == m_base:
+            return m
+
+    # 4. Substring match
+    for m in available:
+        if target_norm in m.lower() or m.lower() in target_norm:
+            return m
+
+    # 5. Prioritize common coding models if present
+    for preferred in ("qwen", "llama", "deepseek", "codellama"):
+        for m in available:
+            if preferred in m.lower():
+                return m
+
+    # 6. Fallback: use first available installed model so Owl actually functions
+    return available[0]
+
+
 def detect_backend():
     """Detects whether LM Studio or Ollama is available locally.
     Returns ('lmstudio' | 'ollama', model_name, endpoint_url)
     """
-    configured_model = os.environ.get("OWL_MODEL") or load_config().get("model")
+    configured_model = os.environ.get("OWL_MODEL") or load_config().get("model") or ""
 
     # 1. Check LM Studio (port 1234)
     try:
         req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
-        with _local_opener().open(req, timeout=1.5) as resp:
+        with _local_opener().open(req, timeout=1.2) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-            chosen = configured_model if configured_model in models else (models[0] if models else DEFAULT_MODEL)
-            return "lmstudio", chosen, LMSTUDIO_URL
+            if models:
+                chosen = match_model(configured_model, models)
+                return "lmstudio", chosen, LMSTUDIO_URL
     except Exception:
         pass
 
     # 2. Check Ollama (port 11434)
     try:
         req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
-        with _local_opener().open(req, timeout=1.5) as resp:
+        with _local_opener().open(req, timeout=1.2) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            models = [m.get("name") for m in data.get("models", [])]
-            chosen = configured_model or (models[0] if models else "elev8labshq/owl")
-            return "ollama", chosen, OLLAMA_CHAT_URL
+            models = [m.get("name") for m in data.get("models", []) if m.get("name")]
+            if models:
+                chosen = match_model(configured_model, models)
+                return "ollama", chosen, OLLAMA_CHAT_URL
     except Exception:
         pass
 
-    # Fallback default
+    # 3. If Ollama is installed on system, try auto-starting background daemon
+    if ensure_ollama_daemon():
+        try:
+            req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
+            with _local_opener().open(req, timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = [m.get("name") for m in data.get("models", []) if m.get("name")]
+                if models:
+                    chosen = match_model(configured_model, models)
+                    return "ollama", chosen, OLLAMA_CHAT_URL
+                elif configured_model:
+                    return "ollama", configured_model, OLLAMA_CHAT_URL
+        except Exception:
+            pass
+
+    # Fallback: if Ollama binary is present on disk, default to Ollama endpoint
+    if find_ollama():
+        chosen = configured_model or DEFAULT_MODEL
+        return "ollama", chosen, OLLAMA_CHAT_URL
+
     chosen = configured_model or DEFAULT_MODEL
     return "lmstudio", chosen, LMSTUDIO_URL
 
@@ -105,46 +232,70 @@ def get_model_name():
 
 
 def ensure_model():
-    """Checks that a local AI backend and model are ready."""
+    """Checks that a local AI backend and model are ready, auto-starting Ollama if installed."""
     if not allowed("local_ollama"):
         return False, "Local AI backend access was not granted during install."
 
     backend, model, _ = detect_backend()
 
+    # 1. LM Studio check
     if backend == "lmstudio":
         try:
             req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
-            with _local_opener().open(req, timeout=2.0) as resp:
+            with _local_opener().open(req, timeout=1.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                models = [m.get("id") for m in data.get("data", [])]
-                if model in models or any(m.startswith(model) for m in models):
-                    return True, f"LM Studio model '{model}' ready"
-                return True, f"LM Studio online with models: {', '.join(models)}"
+                models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+                if models:
+                    chosen = match_model(model, models)
+                    return True, f"LM Studio model '{chosen}' ready"
         except Exception:
             pass
 
-    # Try Ollama CLI
+    # 2. Ollama HTTP check (with daemon auto-start)
     try:
-        flags = sp.CREATE_NO_WINDOW if is_windows() else 0
-        models = sp.run(
-            ["ollama", "list"],
-            capture_output=True,
-            text=True,
-            check=True,
-            creationflags=flags,
-        ).stdout
-        if model in models or any(line.split()[0].startswith(model) for line in models.splitlines()[1:] if line.strip()):
-            return True, "ok"
-    except (FileNotFoundError, sp.CalledProcessError):
-        pass
-
-    # If LM Studio was reached or can be reached
-    try:
-        req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
-        with _local_opener().open(req, timeout=1.5) as resp:
-            return True, "ok"
+        req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
+        with _local_opener().open(req, timeout=1.2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("name") for m in data.get("models", []) if m.get("name")]
+            if models:
+                chosen = match_model(model, models)
+                return True, f"Ollama model '{chosen}' ready"
+            return False, f"Ollama is running, but no models are downloaded yet. Run 'ollama pull {model}'."
     except Exception:
-        return False, f"Local AI model server not detected at {LMSTUDIO_HOST}:{LMSTUDIO_PORT} or {OLLAMA_HOST}:{OLLAMA_PORT}."
+        if ensure_ollama_daemon():
+            try:
+                req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
+                with _local_opener().open(req, timeout=1.5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    models = [m.get("name") for m in data.get("models", []) if m.get("name")]
+                    if models:
+                        chosen = match_model(model, models)
+                        return True, f"Ollama model '{chosen}' ready"
+                    return False, f"Ollama is running, but no models are downloaded yet. Run 'ollama pull {model}'."
+            except Exception:
+                pass
+
+    # 3. Ollama CLI fallback
+    ollama_bin = find_ollama()
+    if ollama_bin:
+        try:
+            flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+            res = sp.run(
+                [ollama_bin, "list"],
+                capture_output=True,
+                text=True,
+                check=True,
+                creationflags=flags,
+            ).stdout
+            lines = [l.split()[0] for l in res.splitlines()[1:] if l.strip()]
+            if lines:
+                chosen = match_model(model, lines)
+                return True, f"Ollama model '{chosen}' ready"
+            return False, f"Ollama is installed, but no models are downloaded yet. Run 'ollama pull {model}'."
+        except Exception:
+            pass
+
+    return False, f"Local AI model server not detected at {LMSTUDIO_HOST}:{LMSTUDIO_PORT} or {OLLAMA_HOST}:{OLLAMA_PORT}."
 
 
 def _clip(text, limit):
@@ -396,6 +547,7 @@ def stream_chat(messages):
 
     # Ollama CLI fallback
     try:
+        ollama_bin = find_ollama() or "ollama"
         transcript = []
         for message in messages:
             role = message.get("role", "user").upper()
@@ -403,7 +555,7 @@ def stream_chat(messages):
         prompt = "\n\n".join(transcript) + "\n\nASSISTANT:\n"
         flags = sp.CREATE_NO_WINDOW if is_windows() else 0
         proc = sp.Popen(
-            ["ollama", "run", model_name],
+            [ollama_bin, "run", model_name],
             stdin=sp.PIPE,
             stdout=sp.PIPE,
             stderr=sp.STDOUT,
@@ -413,8 +565,8 @@ def stream_chat(messages):
         stdout, _ = proc.communicate(prompt)
         if stdout:
             yield stdout
-    except FileNotFoundError:
-        yield "Neither LM Studio nor Ollama could be reached locally."
+    except (FileNotFoundError, sp.CalledProcessError):
+        yield "Local AI model server not detected at 127.0.0.1:1234 or 127.0.0.1:11434.\nTip: Start Ollama ('ollama serve') or LM Studio (port 1234)."
 
 
 if __name__ == "__main__":
