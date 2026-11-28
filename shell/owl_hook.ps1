@@ -185,7 +185,7 @@ if ($Action -in @("update", "upgrade")) {
         git -C $env:OWL_ROOT stash pop --quiet 2>$null
     }
     $python = Get-OwlPython
-    & $python (Join-Path $env:OWL_ROOT "setup.py") --yes
+    & $python (Join-Path $env:OWL_ROOT "setup.py") --update
     Write-Host "✓ Owl updated successfully!" -ForegroundColor Green
     return
 }

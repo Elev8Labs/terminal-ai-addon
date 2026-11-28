@@ -252,12 +252,25 @@ def _get_lmstudio_models(configured_model: str = "", auto_load: bool = False):
             if lms_bin:
                 try:
                     flags = sp.CREATE_NO_WINDOW if is_windows() else 0
-                    sp.run([lms_bin, "server", "start"], capture_output=True, timeout=10, creationflags=flags)
-                    running, models, is_loaded = _query()
-                    if running and models and not is_loaded:
-                        target = match_model(configured_model, models)
-                        _auto_load_lmstudio_model(target)
-                    return running, models
+                    sp.run([lms_bin, "server", "start", "--port", str(LMSTUDIO_PORT)], capture_output=True, timeout=10, creationflags=flags)
+                    for _ in range(4):
+                        time.sleep(0.75)
+                        try:
+                            running, models, is_loaded = _query()
+                            if running:
+                                if not models:
+                                    # Fallback: list downloaded models via `lms ls --json`
+                                    ls_out = sp.run([lms_bin, "ls", "--json"], capture_output=True, text=True, timeout=5, creationflags=flags).stdout
+                                    if ls_out.strip():
+                                        ls_data = json.loads(ls_out)
+                                        models = [m.get("modelKey") or m.get("id") or m.get("path") for m in ls_data if isinstance(m, dict) and m.get("type") != "embedding"]
+                                        models = [m for m in models if m]
+                                if models and not is_loaded:
+                                    target = match_model(configured_model, models)
+                                    _auto_load_lmstudio_model(target)
+                                return running, models
+                        except Exception:
+                            pass
                 except Exception:
                     pass
         return False, []

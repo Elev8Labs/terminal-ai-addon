@@ -231,7 +231,7 @@ if [[ "${1:-}" == "update" || "${1:-}" == "upgrade" ]]; then
         git -C "$root" stash pop --quiet 2>/dev/null || true
     fi
     python="$(_owl_python)"
-    "$python" "${root}/setup.py" --yes
+    "$python" "${root}/setup.py" --update
     echo "✓ Owl updated successfully!"
     return 0
 fi

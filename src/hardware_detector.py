@@ -120,10 +120,27 @@ def detect_gpus() -> List[str]:
     return gpus or ["Standard CPU / Integrated Graphics"]
 
 
+def _is_lmstudio_installed() -> bool:
+    import shutil
+    if shutil.which("lms"):
+        return True
+    candidates = [
+        os.path.expanduser("~/.lmstudio"),
+        os.path.expanduser("~/.cache/lm-studio"),
+    ]
+    if is_windows():
+        candidates.extend([
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\LM Studio\LM Studio.exe"),
+            os.path.expandvars(r"%LOCALAPPDATA%\LM-Studio\LM Studio.exe"),
+            r"C:\Program Files\LM Studio\LM Studio.exe",
+        ])
+    return any(os.path.exists(p) for p in candidates)
+
+
 def detect_active_backends() -> Dict[str, Any]:
     """Inspects whether LM Studio or Ollama is currently running and what models are loaded."""
     info = {
-        "lmstudio": {"running": False, "models": []},
+        "lmstudio": {"installed": _is_lmstudio_installed(), "running": False, "models": []},
         "ollama": {"installed": False, "running": False, "models": []},
     }
 
@@ -135,6 +152,7 @@ def detect_active_backends() -> Dict[str, Any]:
         with opener.open(req, timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+            info["lmstudio"]["installed"] = True
             info["lmstudio"]["running"] = True
             info["lmstudio"]["models"] = models
     except Exception:

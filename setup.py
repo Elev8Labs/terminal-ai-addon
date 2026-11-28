@@ -185,8 +185,14 @@ def install_ollama() -> bool:
         return False
 
 
-def configure_model(auto_yes: bool = False):
+def configure_model(auto_yes: bool = False, is_update: bool = False):
     print("\n[3/5] Hardware Analysis & Model Configuration...")
+    existing_cfg = load_config()
+    existing_model = os.environ.get("OWL_MODEL") or existing_cfg.get("model")
+    if is_update and existing_model:
+        print(f"  ✓ Preserving configured model: {existing_model}")
+        return existing_model
+
     profile = get_hardware_profile()
     print(f"  Detected RAM:  {profile['ram_gb']} GB")
     print(f"  CPU Cores:     {profile['cores']}")
@@ -255,9 +261,24 @@ def configure_model(auto_yes: bool = False):
     # 4. Check for AI Runner (Ollama / LM Studio)
     ollama_bin = find_ollama_binary()
     ollama_installed = bool(ollama_bin) or backends["ollama"]["installed"]
-    lms_running = backends["lmstudio"]["running"] and backends["lmstudio"]["models"]
+    lms_installed = backends["lmstudio"].get("installed", False)
+    lms_running = backends["lmstudio"]["running"]
 
-    if not ollama_installed and not lms_running:
+    # If LM Studio is installed on disk, attempt to start its server & load the model via lms CLI
+    if lms_installed and not is_update:
+        try:
+            from ai_assistant import _get_lmstudio_models
+            lms_now, lms_models = _get_lmstudio_models(configured_model=chosen_model, auto_load=True)
+            if lms_now:
+                lms_running = True
+                if lms_models:
+                    print(f"  ✓ LM Studio detected at 127.0.0.1:1234 (models: {', '.join(lms_models[:3])})")
+                else:
+                    print("  ✓ LM Studio server started at 127.0.0.1:1234 (load your model in LM Studio if needed).")
+        except Exception:
+            pass
+
+    if not ollama_installed and not lms_installed and not lms_running and not is_update:
         print("\n  [!] No AI runner (Ollama or LM Studio) was detected on this machine.")
         print(f"  Owl needs a local AI runner to serve '{chosen_model}' privately and offline.")
         ask_install = "y" if auto_yes else safe_input(
@@ -273,8 +294,8 @@ def configure_model(auto_yes: bool = False):
             else:
                 print("  Notice: Please install Ollama manually from https://ollama.com to enable offline inference.")
 
-    # 5. Check if model needs to be pulled via Ollama
-    if ollama_installed:
+    # 5. Check if model needs to be pulled via Ollama (only if Ollama is the active runner)
+    if ollama_installed and not lms_installed and not is_update:
         ollama_bin = find_ollama_binary() or "ollama"
         ensure_ollama_running(ollama_bin)
         pull = "y" if auto_yes else safe_input(
@@ -289,7 +310,9 @@ def configure_model(auto_yes: bool = False):
             except Exception as exc:
                 print(f"  Notice: Could not pull model automatically ({exc}).")
                 print(f"  You can pull it anytime by running: ollama pull {chosen_model}")
-    else:
+    elif lms_installed and not lms_running:
+        print("\n  Notice: LM Studio is installed. Make sure its Local Server is started (port 1234) with your model loaded.")
+    elif not ollama_installed and not lms_installed:
         print("\n  Notice: For offline inference, start LM Studio (port 1234) or install Ollama (port 11434).")
 
     return chosen_model
@@ -427,6 +450,7 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="Owl Terminal AI: Automated Setup & Diagnostics")
     parser.add_argument("-y", "--yes", action="store_true", help="Non-interactive setup with automated defaults")
+    parser.add_argument("--update", action="store_true", help="Preserve existing model config and skip runner installation")
     args = parser.parse_args()
 
     print("=" * 65)
@@ -436,7 +460,7 @@ def main():
     python_exe = sys.executable
     check_prerequisites()
     setup_dependencies(python_exe)
-    model = configure_model(auto_yes=args.yes)
+    model = configure_model(auto_yes=args.yes, is_update=args.update)
     configure_shell_integration(python_exe, model)
     run_self_diagnostics()
 
