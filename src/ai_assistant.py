@@ -172,28 +172,94 @@ def match_model(target: str, available: list) -> str:
     return available[0]
 
 
-def _get_lmstudio_models():
-    """Returns (is_running, list_of_model_ids) from LM Studio."""
+def find_lms() -> str:
+    """Finds LM Studio's `lms` CLI executable if installed."""
+    found = shutil.which("lms")
+    if found:
+        return found
+    if is_windows():
+        candidates = [
+            os.path.expanduser(r"~\.lmstudio\bin\lms.exe"),
+            os.path.expandvars(r"%USERPROFILE%\.lmstudio\bin\lms.exe"),
+        ]
+    else:
+        candidates = [
+            os.path.expanduser("~/.lmstudio/bin/lms"),
+            "/usr/local/bin/lms",
+        ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return ""
+
+
+def _auto_load_lmstudio_model(model_id: str) -> bool:
+    """Attempts to auto-load a model in LM Studio via `lms load <model_id> -y`."""
+    lms_bin = find_lms()
+    if not lms_bin or not model_id:
+        return False
     try:
+        flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+        res = sp.run(
+            [lms_bin, "load", model_id, "-y"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=flags,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _get_lmstudio_models(configured_model: str = "", auto_load: bool = False):
+    """Returns (is_running, list_of_model_ids) from LM Studio.
+    If auto_load=True and LM Studio is not running or has no loaded model,
+    attempts to start the server and load the matching downloaded model via `lms`.
+    """
+    def _query():
         req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
         with _local_opener().open(req, timeout=1.2) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-            if models:
-                return True, models
+            loaded = [m.get("id") for m in data.get("data", []) if m.get("id")]
+            if loaded:
+                return True, loaded, True
             # LM Studio 0.3+ lists downloaded (unloaded) models under /api/v0/models
             try:
                 req_v0 = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/api/v0/models")
                 with _local_opener().open(req_v0, timeout=1.2) as resp_v0:
                     data_v0 = json.loads(resp_v0.read().decode("utf-8"))
                     v0_list = data_v0.get("data", []) if isinstance(data_v0, dict) else data_v0
-                    models_v0 = [m.get("id") for m in v0_list if isinstance(m, dict) and m.get("id") and m.get("type") != "embeddings"]
+                    models_v0 = [
+                        m.get("id") for m in v0_list
+                        if isinstance(m, dict) and m.get("id") and m.get("type") != "embeddings"
+                    ]
                     if models_v0:
-                        return True, models_v0
+                        return True, models_v0, False
             except Exception:
                 pass
-            return True, []
+            return True, [], False
+
+    try:
+        running, models, is_loaded = _query()
+        if auto_load and running and models and not is_loaded:
+            target = match_model(configured_model, models)
+            _auto_load_lmstudio_model(target)
+        return running, models
     except Exception:
+        if auto_load:
+            lms_bin = find_lms()
+            if lms_bin:
+                try:
+                    flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+                    sp.run([lms_bin, "server", "start"], capture_output=True, timeout=10, creationflags=flags)
+                    running, models, is_loaded = _query()
+                    if running and models and not is_loaded:
+                        target = match_model(configured_model, models)
+                        _auto_load_lmstudio_model(target)
+                    return running, models
+                except Exception:
+                    pass
         return False, []
 
 
@@ -204,7 +270,7 @@ def detect_backend():
     configured_model = os.environ.get("OWL_MODEL") or load_config().get("model") or ""
 
     # 1. Check LM Studio (port 1234)
-    lms_running, lms_models = _get_lmstudio_models()
+    lms_running, lms_models = _get_lmstudio_models(configured_model=configured_model, auto_load=False)
     if lms_running and lms_models:
         chosen = match_model(configured_model, lms_models)
         return "lmstudio", chosen, LMSTUDIO_URL
@@ -257,8 +323,8 @@ def ensure_model():
 
     backend, model, _ = detect_backend()
 
-    # 1. LM Studio check
-    lms_running, lms_models = _get_lmstudio_models()
+    # 1. LM Studio check (auto-starts server and loads model via `lms` if needed)
+    lms_running, lms_models = _get_lmstudio_models(configured_model=model, auto_load=True)
     if lms_running and lms_models:
         chosen = match_model(model, lms_models)
         return True, f"LM Studio model '{chosen}' ready"
