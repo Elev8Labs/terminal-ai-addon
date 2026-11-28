@@ -137,7 +137,7 @@ class OwlWindow:
         self.font_ready = self._font(["Consolas", "Cascadia Code", "DejaVu Sans Mono", "Courier New"], 26)
         self.font_label = self._font(["Consolas", "Cascadia Code", "DejaVu Sans Mono", "Courier New"], 9)
         self.font_body = self._font(["Consolas", "Cascadia Code", "DejaVu Sans Mono", "Courier New"], 11)
-        self.entry_font = ("Consolas", 11) if is_windows() else ("DejaVu Sans Mono", 11)
+        self.entry_font = self.font_body
 
         self.canvas = tk.Canvas(
             self.root,
@@ -157,19 +157,27 @@ class OwlWindow:
         self.input_canvas.pack(fill="x", side="bottom")
 
         self.placeholder = "ASK OWL"
-        self.entry = tk.Entry(
+        self.entry = tk.Text(
             self.input_canvas,
+            height=1,
+            wrap="none",
             bg="#161b22",
             fg="#8b949e",
             insertbackground="#ffffff",
+            insertwidth=2,
             relief="flat",
             bd=0,
             highlightthickness=0,
+            padx=0,
+            pady=0,
             font=self.entry_font,
             exportselection=False,
+            undo=True,
         )
-        self.entry.insert(0, self.placeholder)
+        self.entry.insert("1.0", self.placeholder)
         self.entry.bind("<Return>", self.on_send)
+        self.entry.bind("<KP_Enter>", self.on_send)
+        self.entry.bind("<Tab>", lambda _e: "break")
         self.entry.bind("<FocusIn>", self.on_focus_in)
         self.entry.bind("<FocusOut>", self.on_focus_out)
         self.entry.bind("<KeyRelease>", self.on_entry_key)
@@ -515,21 +523,21 @@ class OwlWindow:
             self.canvas.tag_lower(self.bg_item)
 
     def on_focus_in(self, _event=None):
-        if self.entry.get() == self.placeholder:
-            self.entry.delete(0, "end")
+        if self.entry.get("1.0", "end-1c") == self.placeholder:
+            self.entry.delete("1.0", "end")
             self.entry.configure(fg="#f5f5f5")
 
     def on_focus_out(self, _event=None):
-        if not self.entry.get().strip():
-            self.entry.delete(0, "end")
-            self.entry.insert(0, self.placeholder)
+        if not self.entry.get("1.0", "end-1c").strip():
+            self.entry.delete("1.0", "end")
+            self.entry.insert("1.0", self.placeholder)
             self.entry.configure(fg="#6f6f6f")
 
     def on_send(self, _event=None):
-        text = self.entry.get().strip()
+        text = self.entry.get("1.0", "end-1c").strip()
         if not text or text == self.placeholder:
             return "break"
-        self.entry.delete(0, "end")
+        self.entry.delete("1.0", "end")
         self.user_scrolled_up = False
         self.ui_queue.put(("add", text, "user"))
         self.work_queue.put({"type": "chat", "text": text})
