@@ -1,0 +1,54 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# C extensions
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Owl-specific user data
+data/*.json
+*.err
+owl.*/
+sessions/
+tmp/
+*.tmp
+
+# Config directory (contains user permissions)
+~/.config/owl/
+%APPDATA%\owl\
+
+# Data directory (contains user data)
+~/.local/share/owl/
+%LOCALAPPDATA%\owl\
+
+# Logs
+*.log
+
+# Backup files
+*.backup
+*.bak
+

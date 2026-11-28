@@ -1,0 +1,423 @@
+import json
+import os
+import subprocess as sp
+import sys
+import urllib.error
+import urllib.request
+
+from consent import allowed
+from guardrails import check_courtesy, format_guardrail_prompt, validate_input
+from paths import is_windows, load_config
+from rag_engine import RAGRetriever
+
+DEFAULT_MODEL = "qwen3-8b"
+MAX_MODEL_OUTPUT = 4000
+MAX_ACTIONS_IN_PROMPT = 40
+MAX_CHAT_MESSAGES = 30
+
+_version_cache = {}
+
+
+def get_active_python_version(cwd: str = "") -> str:
+    """Detects active Python version from virtualenv in cwd or system path."""
+    if cwd and cwd in _version_cache:
+        return _version_cache[cwd]
+    
+    flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+
+    # 1. Check local virtualenv in cwd (e.g. .venv)
+    if cwd:
+        for venv_sub in (".venv", "venv", "env"):
+            p = os.path.join(cwd, venv_sub, "Scripts" if is_windows() else "bin", "python.exe" if is_windows() else "python")
+            if os.path.isfile(p):
+                try:
+                    out = sp.check_output([p, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"], text=True, timeout=2, creationflags=flags).strip()
+                    if out:
+                        _version_cache[cwd] = out
+                        return out
+                except Exception:
+                    pass
+
+    # 2. For active system python, use the running interpreter directly (zero process popups)
+    active_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    if cwd:
+        _version_cache[cwd] = active_ver
+    return active_ver
+
+LMSTUDIO_HOST = os.environ.get("OWL_LMSTUDIO_HOST", "127.0.0.1")
+LMSTUDIO_PORT = int(os.environ.get("OWL_LMSTUDIO_PORT", 1234))
+LMSTUDIO_URL = f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/chat/completions"
+
+OLLAMA_HOST = os.environ.get("OWL_OLLAMA_HOST", "127.0.0.1")
+OLLAMA_PORT = int(os.environ.get("OWL_OLLAMA_PORT", 11434))
+OLLAMA_CHAT_URL = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/chat"
+
+_rag_retriever = None
+
+
+def get_rag_retriever():
+    global _rag_retriever
+    if _rag_retriever is None:
+        _rag_retriever = RAGRetriever()
+    return _rag_retriever
+
+
+def _local_opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def detect_backend():
+    """Detects whether LM Studio or Ollama is available locally.
+    Returns ('lmstudio' | 'ollama', model_name, endpoint_url)
+    """
+    configured_model = os.environ.get("OWL_MODEL") or load_config().get("model")
+
+    # 1. Check LM Studio (port 1234)
+    try:
+        req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
+        with _local_opener().open(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+            chosen = configured_model if configured_model in models else (models[0] if models else DEFAULT_MODEL)
+            return "lmstudio", chosen, LMSTUDIO_URL
+    except Exception:
+        pass
+
+    # 2. Check Ollama (port 11434)
+    try:
+        req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
+        with _local_opener().open(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("name") for m in data.get("models", [])]
+            chosen = configured_model or (models[0] if models else "elev8labshq/owl")
+            return "ollama", chosen, OLLAMA_CHAT_URL
+    except Exception:
+        pass
+
+    # Fallback default
+    chosen = configured_model or DEFAULT_MODEL
+    return "lmstudio", chosen, LMSTUDIO_URL
+
+
+def get_model_name():
+    _, model, _ = detect_backend()
+    return model
+
+
+def ensure_model():
+    """Checks that a local AI backend and model are ready."""
+    if not allowed("local_ollama"):
+        return False, "Local AI backend access was not granted during install."
+
+    backend, model, _ = detect_backend()
+
+    if backend == "lmstudio":
+        try:
+            req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
+            with _local_opener().open(req, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = [m.get("id") for m in data.get("data", [])]
+                if model in models or any(m.startswith(model) for m in models):
+                    return True, f"LM Studio model '{model}' ready"
+                return True, f"LM Studio online with models: {', '.join(models)}"
+        except Exception:
+            pass
+
+    # Try Ollama CLI
+    try:
+        flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+        models = sp.run(
+            ["ollama", "list"],
+            capture_output=True,
+            text=True,
+            check=True,
+            creationflags=flags,
+        ).stdout
+        if model in models or any(line.split()[0].startswith(model) for line in models.splitlines()[1:] if line.strip()):
+            return True, "ok"
+    except (FileNotFoundError, sp.CalledProcessError):
+        pass
+
+    # If LM Studio was reached or can be reached
+    try:
+        req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
+        with _local_opener().open(req, timeout=1.5) as resp:
+            return True, "ok"
+    except Exception:
+        return False, f"Local AI model server not detected at {LMSTUDIO_HOST}:{LMSTUDIO_PORT} or {OLLAMA_HOST}:{OLLAMA_PORT}."
+
+
+def _clip(text, limit):
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n... [truncated]\n"
+
+
+class SessionMemory:
+    def __init__(self):
+        self.actions = []
+        self.messages = []
+
+    def record_action(self, cmd, output, status, cwd):
+        self.actions.append(
+            {
+                "cmd": cmd,
+                "output": _clip(output, MAX_MODEL_OUTPUT),
+                "status": status,
+                "cwd": cwd,
+            }
+        )
+
+    def action_digest(self):
+        if not self.actions:
+            return "No terminal commands have been recorded yet."
+
+        lines = []
+        start = max(0, len(self.actions) - MAX_ACTIONS_IN_PROMPT)
+        for index, action in enumerate(self.actions[start:], start=start + 1):
+            lines.append(
+                f"[{index}] cwd={action['cwd']}  exit={action['status']}\n"
+                f"$ {action['cmd']}\n"
+                f"{action['output'] or '(no output)'}"
+            )
+        return "\n\n".join(lines)
+
+    def add_user(self, content):
+        self.messages.append({"role": "user", "content": content})
+
+    def add_assistant(self, content):
+        self.messages.append({"role": "assistant", "content": content})
+
+    def build_messages(self):
+        # 1. Fetch relevant documentation via RAG
+        rag_context = ""
+        last_action = self.actions[-1] if self.actions else None
+        last_user = self.messages[-1]["content"] if self.messages else ""
+        cwd = last_action['cwd'] if last_action else ""
+        py_ver = get_active_python_version(cwd)
+
+        query_text = f"{last_user}\n{last_action['cmd'] if last_action else ''}\n{last_action['output'] if last_action else ''}"
+        retriever = get_rag_retriever()
+        if retriever.is_python_relevant(query_text):
+            rag_context = retriever.retrieve_context(query_text, top_k=2)
+
+        # 2. Build system prompt enriched with guardrails, active version, and RAG context
+        base_prompt = format_guardrail_prompt(SYSTEM_PROMPT)
+        base_prompt += f"\n[ACTIVE ENVIRONMENT]\nActive Python Interpreter: Python {py_ver}\n"
+        if rag_context:
+            base_prompt += "\n" + rag_context
+            base_prompt += (
+                f"\n[VERSION-AWARE INSTRUCTION]\n"
+                f"The user is running Python {py_ver}. Rigorously verify all code and syntax against Python {py_ver}:\n"
+                f"- SYNTAX & VERSION INCOMPATIBILITIES: If a syntax feature requires Python 3.12+ (such as PEP 701 nested f-strings with reused quotes or backslashes, or PEP 695 type parameter syntax) and the user is running Python {py_ver} (< 3.12):\n"
+                f"  Explicitly state that this causes a SyntaxError on Python {py_ver} (PEP 701 requires Python 3.12+) and provide the Python {py_ver}-compatible equivalent.\n"
+                f"- DEPRECATED/REMOVED MODULES: If a module (cgi, distutils, pipes) is removed in Python 3.13 per PEP 594 but works on {py_ver}:\n"
+                f"  Warn that it is removed in Python 3.13 and provide the modern replacement.\n"
+                f"- CODE OPTIMALITY: If code is overly nested, fragile, or unoptimal, point out the flaw and provide the cleaner, idiomatic version.\n"
+            )
+
+        system = (
+            base_prompt
+            + "\n\nSession command history:\n"
+            + self.action_digest()
+        )
+        recent = self.messages[-MAX_CHAT_MESSAGES:]
+        return [{"role": "system", "content": system}] + recent
+
+
+SYSTEM_PROMPT = """You are Owl, an ultra-precise, rigorous code reviewer and terminal copilot.
+
+CORE DIRECTIVE:
+Provide a meticulous, high-accuracy analysis of every command and code snippet. Point out ALL potential pitfalls, including:
+1. ERRORS & SHELL QUIRKS:
+   - Check syntax and shell escaping (e.g. in PowerShell/Bash, unescaped quotes or nested quotes cause shell ParserErrors).
+   - Check language/version compatibility (e.g. features requiring Python 3.12+ like PEP 701 or PEP 695 running on older Python, or deprecated modules like cgi/pipes in Python 3.13 per PEP 594).
+   - Never assume or hallucinate that a command ran cleanly if there are underlying syntax or escaping issues.
+2. CODE OPTIMALITY & BEST PRACTICES:
+   - Identify unoptimal, complex, or fragile patterns (e.g. list comprehensions inside join() instead of generator expressions, excessive nesting, or redundant conversions).
+   - Provide the cleaner, idiomatic, high-performance alternative.
+3. CONCISE STRUCTURED FORMAT:
+   - State the exact status, syntax issue, shell escaping quirk, or version conflict in 1-2 sentences.
+   - Explain the code optimality improvement in 1 sentence.
+   - Provide the optimal, clean, corrected code snippet.
+4. BREVITY: Keep the total output to 2-4 sentences max. Be sharp, authoritative, and direct. Never output thinking scratchpads or filler words.
+5. COURTESY: Respond warmly in 1 short sentence to greetings (e.g. 'hi', 'thanks').
+"""
+
+
+def stream_chat(messages):
+    if not allowed("local_ollama"):
+        yield "Local AI access was not granted during install."
+        return
+
+    # Check guardrails and courtesy on latest user message
+    latest_user_content = ""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            latest_user_content = msg.get("content", "")
+            break
+
+    # If it is a direct user chat (not automated terminal prompt)
+    if latest_user_content and not latest_user_content.startswith("A command just ran in the terminal."):
+        courtesy = check_courtesy(latest_user_content)
+        if courtesy:
+            yield courtesy
+            return
+        is_allowed, refusal = validate_input(latest_user_content)
+        if not is_allowed:
+            yield refusal
+            return
+
+    backend, model_name, endpoint_url = detect_backend()
+
+    # Optimize for reasoning models (Qwen, DeepSeek) by suppressing slow internal thinking
+    prepared_messages = []
+    for idx, msg in enumerate(messages):
+        m_copy = dict(msg)
+        if idx == len(messages) - 1 and m_copy.get("role") == "user":
+            content = m_copy.get("content", "")
+            if not content.startswith("/no_think"):
+                m_copy["content"] = "/no_think\n" + content
+        prepared_messages.append(m_copy)
+
+    if backend == "lmstudio":
+        # LM Studio OpenAI-compatible SSE streaming
+        body = json.dumps(
+            {
+                "model": model_name,
+                "messages": prepared_messages,
+                "stream": True,
+                "temperature": 0.1,
+                "max_tokens": 2048,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint_url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            in_think = False
+            content_emitted = False
+            fallback_reasoning = []
+            with _local_opener().open(req, timeout=300) as response:
+                for raw in response:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload_str = line[5:].strip()
+                    if payload_str == "[DONE]":
+                        break
+                    try:
+                        payload = json.loads(payload_str)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = payload.get("choices") or []
+                    if choices:
+                        delta = choices[0].get("delta") or {}
+                        # Buffer reasoning tokens as emergency fallback
+                        r_chunk = delta.get("reasoning_content") or ""
+                        if r_chunk:
+                            fallback_reasoning.append(r_chunk)
+
+                        chunk = delta.get("content") or ""
+                        if not chunk:
+                            continue
+
+                        # Filter <think>...</think> tags if model emits them in content
+                        if in_think:
+                            if "</think>" in chunk:
+                                in_think = False
+                                chunk = chunk.split("</think>", 1)[1].lstrip()
+                            else:
+                                continue
+                        elif "<think>" in chunk:
+                            before, after = chunk.split("<think>", 1)
+                            if "</think>" in after:
+                                in_think = False
+                                chunk = (before + after.split("</think>", 1)[1]).strip()
+                            else:
+                                in_think = True
+                                chunk = before
+
+                        if chunk:
+                            content_emitted = True
+                            yield chunk
+
+            # Emergency fallback: if model only produced reasoning and zero content
+            if not content_emitted and fallback_reasoning:
+                full_r = "".join(fallback_reasoning).strip()
+                # Extract the last concluding sentence(s)
+                sentences = [s.strip() for s in full_r.split(".") if s.strip()]
+                if sentences:
+                    summary = ". ".join(sentences[-2:]) + "."
+                    yield summary
+            return
+        except Exception as exc:
+            yield f"Error connecting to LM Studio at {endpoint_url}: {exc}"
+            return
+
+    # Ollama streaming
+    body = json.dumps(
+        {
+            "model": model_name,
+            "messages": messages,
+            "stream": True,
+        }
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        endpoint_url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with _local_opener().open(request, timeout=300) as response:
+            for raw in response:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    payload = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                message = payload.get("message") or {}
+                chunk = message.get("content") or ""
+                if chunk:
+                    yield chunk
+                if payload.get("done"):
+                    break
+        return
+    except urllib.error.URLError:
+        pass
+
+    # Ollama CLI fallback
+    try:
+        transcript = []
+        for message in messages:
+            role = message.get("role", "user").upper()
+            transcript.append(f"{role}:\n{message.get('content', '')}")
+        prompt = "\n\n".join(transcript) + "\n\nASSISTANT:\n"
+        flags = sp.CREATE_NO_WINDOW if is_windows() else 0
+        proc = sp.Popen(
+            ["ollama", "run", model_name],
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            stderr=sp.STDOUT,
+            text=True,
+            creationflags=flags,
+        )
+        stdout, _ = proc.communicate(prompt)
+        if stdout:
+            yield stdout
+    except FileNotFoundError:
+        yield "Neither LM Studio nor Ollama could be reached locally."
+
+
+if __name__ == "__main__":
+    ok, message = ensure_model()
+    print(f"Backend status: {message}")
+    sys.exit(0 if ok else 1)

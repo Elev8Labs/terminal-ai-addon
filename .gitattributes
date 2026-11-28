@@ -1,0 +1,22 @@
+# Force shell scripts and Linux hooks to always use LF line endings
+*.sh text eol=lf
+bin/* text eol=lf
+
+# Force batch and PowerShell scripts to use CRLF on Windows
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# Common text files
+*.py text
+*.md text
+*.json text
+*.sql text
+*.yml text
+*.yaml text
+
+# Binary files
+*.db binary
+*.png binary
+*.jpg binary
+*.tar.gz binary
+*.zip binary
