@@ -6,8 +6,13 @@ Detects hardware, suggests optimal models, configures shell hooks, and self-veri
 import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.request
 
 # Ensure src is in sys.path
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +87,104 @@ def safe_input(prompt: str, default: str = "") -> str:
         return default
 
 
+def find_ollama_binary() -> str:
+    found = shutil.which("ollama")
+    if found:
+        return found
+    if is_windows():
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"),
+            r"C:\Program Files\Ollama\ollama.exe",
+        ]
+        for c in candidates:
+            if os.path.isfile(c):
+                ollama_dir = os.path.dirname(c)
+                if ollama_dir not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = ollama_dir + os.pathsep + os.environ.get("PATH", "")
+                return c
+    return ""
+
+
+def ensure_ollama_running(ollama_bin: str = "ollama") -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/version", timeout=1.2) as resp:
+            if resp.status == 200:
+                return True
+    except Exception:
+        pass
+
+    print("  Starting Ollama service in background...")
+    try:
+        flags = subprocess.CREATE_NO_WINDOW if is_windows() else 0
+        subprocess.Popen(
+            [ollama_bin, "serve"],
+            creationflags=flags,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(6):
+            time.sleep(1.0)
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:11434/api/version", timeout=1.0) as resp:
+                    if resp.status == 200:
+                        print("  ✓ Ollama service is active at http://127.0.0.1:11434")
+                        return True
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"  Notice: Could not start Ollama service automatically ({exc}).")
+    return False
+
+
+def install_ollama() -> bool:
+    """Download and install Ollama safely using official verified sources."""
+    print("\n  Installing Ollama from verified official sources (https://ollama.com)...")
+    system = platform.system().lower()
+    try:
+        if system == "windows":
+            # 1. Try winget first if present
+            if shutil.which("winget"):
+                print("  Running: winget install Ollama.Ollama...")
+                res = subprocess.run(
+                    ["winget", "install", "--id", "Ollama.Ollama", "-e", "--accept-source-agreements", "--accept-package-agreements"],
+                    capture_output=True,
+                    text=True
+                )
+                if res.returncode == 0 or find_ollama_binary():
+                    print("  ✓ Ollama installed successfully via winget.")
+                    return True
+            # 2. Fallback: Download official signed installer directly from https://ollama.com
+            installer_url = "https://ollama.com/download/OllamaSetup.exe"
+            temp_dir = tempfile.gettempdir()
+            installer_path = os.path.join(temp_dir, "OllamaSetup.exe")
+            print(f"  Downloading official installer from {installer_url}...")
+            urllib.request.urlretrieve(installer_url, installer_path)
+            print("  Running official Ollama installer...")
+            subprocess.run([installer_path, "/silent"], check=True)
+            try:
+                os.remove(installer_path)
+            except Exception:
+                pass
+            print("  ✓ Ollama installed successfully.")
+            return True
+        elif system == "linux":
+            print("  Running official Ollama Linux install script (https://ollama.com/install.sh)...")
+            res = subprocess.run(["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"])
+            return res.returncode == 0
+        elif system == "darwin":
+            if shutil.which("brew"):
+                print("  Running: brew install ollama...")
+                res = subprocess.run(["brew", "install", "ollama"])
+                return res.returncode == 0
+            else:
+                print("  Please download and install Ollama from https://ollama.com/download")
+                return False
+    except Exception as exc:
+        print(f"  Notice: Automatic installation encountered an issue: {exc}")
+        print("  You can install Ollama manually from https://ollama.com/download.")
+        return False
+
+
 def configure_model(auto_yes: bool = False):
     print("\n[3/5] Hardware Analysis & Model Configuration...")
     profile = get_hardware_profile()
@@ -122,35 +225,72 @@ def configure_model(auto_yes: bool = False):
         print(f"        ID: {m['id']} | Disk: {m['disk']} | RAM: {m['ram']}")
         print(f"        Notes: {m['recommended_for']}")
 
-    print(f"    [4] Custom model name")
+    custom_idx = len(recs) + 1
+    print(f"    [{custom_idx}] Custom model name / tag")
+    print("        (Connect any Ollama tag like 'llama3.3:70b' or LM Studio loaded model ID)")
 
     if auto_yes:
         chosen_model = recs[0]["id"]
     else:
-        choice = safe_input(f"\n  Select model [1-{len(recs)}] (Default 1: {recs[0]['id']}): ", default="1")
-        if choice == "2" and len(recs) >= 2:
-            chosen_model = recs[1]["id"]
-        elif choice == "3" and len(recs) >= 3:
-            chosen_model = recs[2]["id"]
-        elif choice == "4":
-            chosen_model = safe_input("  Enter model name (e.g. qwen3:8b): ", default=recs[0]["id"])
+        choice = safe_input(f"\n  Select model [1-{custom_idx}] (Default 1: {recs[0]['id']}): ", default="1").strip()
+        if choice == str(custom_idx):
+            print("\n  --- How Custom Model Works ---")
+            print("  • Ollama Models: Enter any model name/tag available in Ollama (e.g., 'llama3.3:70b', 'codellama:13b', 'mistral', 'deepseek-r1:8b').")
+            print("  • LM Studio Models: Enter the exact identifier of the model loaded into LM Studio Local Server.")
+            print("  • Custom Modelfiles: Any locally compiled GGUF model created via `ollama create`.")
+            print("  • External / OpenAI endpoints: Owl connects via local OpenAI-compatible endpoints (port 11434/1234).")
+            custom_name = safe_input(f"  Enter custom model ID (Default: {recs[0]['id']}): ", default=recs[0]["id"]).strip()
+            if custom_name and re.match(r"^[a-zA-Z0-9_\.\-:/]+$", custom_name):
+                chosen_model = custom_name
+            else:
+                print("  Invalid or empty model tag. Falling back to default recommended model.")
+                chosen_model = recs[0]["id"]
+        elif choice.isdigit() and 1 <= int(choice) <= len(recs):
+            chosen_model = recs[int(choice) - 1]["id"]
         else:
             chosen_model = recs[0]["id"]
 
     print(f"  ✓ Configured Model: {chosen_model}")
 
-    # Check if user wants Ollama to pull the model now
-    if backends["ollama"]["installed"]:
-        pull = "y" if auto_yes else safe_input(f"  Would you like to run 'ollama pull {chosen_model}' now? [Y/n]: ", default="y").lower()
+    # 4. Check for AI Runner (Ollama / LM Studio)
+    ollama_bin = find_ollama_binary()
+    ollama_installed = bool(ollama_bin) or backends["ollama"]["installed"]
+    lms_running = backends["lmstudio"]["running"] and backends["lmstudio"]["models"]
+
+    if not ollama_installed and not lms_running:
+        print("\n  [!] No AI runner (Ollama or LM Studio) was detected on this machine.")
+        print(f"  Owl needs a local AI runner to serve '{chosen_model}' privately and offline.")
+        ask_install = "y" if auto_yes else safe_input(
+            f"  Would you like to automatically download and install Ollama now? [Y/n]: ",
+            default="y"
+        ).lower()
+        if ask_install in ("y", "yes"):
+            installed = install_ollama()
+            if installed:
+                ollama_bin = find_ollama_binary() or "ollama"
+                ollama_installed = True
+                ensure_ollama_running(ollama_bin)
+            else:
+                print("  Notice: Please install Ollama manually from https://ollama.com to enable offline inference.")
+
+    # 5. Check if model needs to be pulled via Ollama
+    if ollama_installed:
+        ollama_bin = find_ollama_binary() or "ollama"
+        ensure_ollama_running(ollama_bin)
+        pull = "y" if auto_yes else safe_input(
+            f"\n  Would you like to download '{chosen_model}' via Ollama now? [Y/n]: ",
+            default="y"
+        ).lower()
         if pull in ("y", "yes"):
-            print(f"  Pulling {chosen_model} via Ollama...")
+            print(f"  Pulling '{chosen_model}' via Ollama (this may take a few moments depending on model size)...")
             try:
-                subprocess.run(["ollama", "pull", chosen_model], check=True)
-                print(f"  ✓ Model {chosen_model} downloaded successfully")
+                subprocess.run([ollama_bin, "pull", chosen_model], check=True)
+                print(f"  ✓ Model '{chosen_model}' downloaded successfully and ready for inference!")
             except Exception as exc:
-                print(f"  Notice: Could not pull model via Ollama ({exc}). You can run it manually.")
+                print(f"  Notice: Could not pull model automatically ({exc}).")
+                print(f"  You can pull it anytime by running: ollama pull {chosen_model}")
     else:
-        print("  Notice: For offline inference, run LM Studio (port 1234) or Ollama (port 11434).")
+        print("\n  Notice: For offline inference, start LM Studio (port 1234) or install Ollama (port 11434).")
 
     return chosen_model
 

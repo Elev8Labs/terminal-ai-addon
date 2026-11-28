@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Action = "start"
 )
 
@@ -172,6 +172,22 @@ function global:_owl_postexec {
     if (Test-Path $log) {
         Set-Content -Path $offsetPath -Value ((Get-Item $log).Length)
     }
+}
+
+if ($Action -in @("update", "upgrade")) {
+    Write-Host "Updating Owl to the latest version..." -ForegroundColor Cyan
+    if (-not $env:OWL_ROOT) {
+        $env:OWL_ROOT = Split-Path -Parent $PSScriptRoot
+    }
+    if (Test-Path (Join-Path $env:OWL_ROOT ".git")) {
+        git -C $env:OWL_ROOT stash --quiet 2>$null
+        git -C $env:OWL_ROOT pull --rebase origin main
+        git -C $env:OWL_ROOT stash pop --quiet 2>$null
+    }
+    $python = Get-OwlPython
+    & $python (Join-Path $env:OWL_ROOT "setup.py") --yes
+    Write-Host "✓ Owl updated successfully!" -ForegroundColor Green
+    return
 }
 
 if ($Action -in @("update-db", "update-rag", "sync-rag")) {

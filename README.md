@@ -202,9 +202,19 @@ Once Owl is installed and your shell is reloaded:
 3. Run commands in your terminal as normal
 4. Owl will automatically capture commands and provide context-aware responses
 5. Ask questions directly in the Owl window
-6. Stop Owl:
+6. Update Owl anytime (safe, conflict-free auto-sync):
+   ```bash
+   owl update
+   ```
+7. Stop Owl:
    - `owl stop` - Closes Owl, keeps your shell running
    - `exit` - Closes Owl and exits the shell
+
+## Seamless Conflict-Free Updates
+
+When you run `owl update` or `git pull --rebase origin main`:
+- **Zero Merge Conflicts**: Active mutable databases and dynamic runtime data are kept in the OS user directory (`%LOCALAPPDATA%\owl\rag` on Windows, `~/.local/share/owl/rag` on Linux), so the git working copy stays 100% pristine.
+- **Auto-Stash & Rebase**: `owl update` automatically shelves any local customizations and rebases cleanly against upstream `main`.
 
 ## Privacy
 

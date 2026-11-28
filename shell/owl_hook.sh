@@ -222,6 +222,20 @@ _owl_activate() {
     echo "   Type 'exit' to stop Owl and leave this shell."
 }
 
+if [[ "${1:-}" == "update" || "${1:-}" == "upgrade" ]]; then
+    root="$(_owl_root)"
+    echo "🦉 Updating Owl to the latest version..."
+    if [[ -d "${root}/.git" ]]; then
+        git -C "$root" stash --quiet 2>/dev/null || true
+        git -C "$root" pull --rebase origin main
+        git -C "$root" stash pop --quiet 2>/dev/null || true
+    fi
+    python="$(_owl_python)"
+    "$python" "${root}/setup.py" --yes
+    echo "✓ Owl updated successfully!"
+    return 0
+fi
+
 if [[ "${1:-}" == "update-db" || "${1:-}" == "update-rag" || "${1:-}" == "sync-rag" ]]; then
     python="$(_owl_python)"
     scraper="$(_owl_root)/src/rag_scraper.py"

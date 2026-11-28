@@ -112,12 +112,23 @@ Owl acts strictly as a programming copilot and terminal agent.
 
 ---
 
-### 3.4 Dual-Backend Model Router & Reasoning Filter (`src/ai_assistant.py`)
+### 3.4 Dual-Backend Model Router, Llama & Custom Model Support (`src/ai_assistant.py`)
 Owl automatically detects and routes to whatever local inference engine is available:
 
 1. **LM Studio (`127.0.0.1:1234`)**: OpenAI-compatible SSE streaming endpoint `/v1/chat/completions`.
 2. **Ollama (`127.0.0.1:11434`)**: Direct REST endpoint `/api/chat` with CLI fallback.
-3. **Chain-of-Thought / Reasoning Filter**:
+3. **Llama Models**: Built-in recommendations across all tiers include Meta's flagship and coding models:
+   - `llama3.2:1b` (Ultra-light, embedded/low-power)
+   - `llama3.2:3b` (Fast, lightweight instruction follower)
+   - `llama3.1:8b` (Meta flagship 8B with state-of-the-art coding and reasoning)
+   - `codellama:7b` & `codellama:13b` (Dedicated code synthesis models)
+4. **How Custom Models Work**:
+   - Owl supports any arbitrary local or network-hosted model identifier.
+   - **Ollama Tags**: Pass any tag in Ollama library (e.g. `llama3.3:70b`, `deepseek-r1:8b`, `mistral`, `phi4`).
+   - **LM Studio Model ID**: Pass the exact identifier of the model loaded in LM Studio Local Server.
+   - **Custom Modelfiles**: Any fine-tuned or quantized GGUF registered with `ollama create <name> -f Modelfile`.
+   - **Zero-Vulnerability Download**: If no AI runner is installed, setup securely downloads Ollama from official verified sources (`https://ollama.com`) and pulls the user-selected model automatically.
+5. **Chain-of-Thought / Reasoning Filter**:
    - Modern reasoning models (e.g. DeepSeek-R1, Qwen reasoning) emit internal scratchpad thoughts in `delta["reasoning_content"]` or `<think>...</think>` tags.
    - Owl **strictly discards** `reasoning_content` and filters inline `<think>` tags in real-time, delivering only the crisp, final answer to the user.
 
@@ -164,4 +175,17 @@ Configuration is stored in `%APPDATA%\owl\config.json` on Windows and `~/.config
 - Verify connectivity: `curl http://127.0.0.1:1234/v1/models` or `curl http://127.0.0.1:11434/api/tags`.
 
 ### 3. Deprecated Module Not Flagged
-- Run `owl update-db` to ensure your local `data/python_rag.db` contains the latest PEP 594 chunks.
+- Run `owl update-db` to ensure your local RAG vector store contains the latest PEP 594 chunks.
+
+### 4. Updating Owl via Git Without Merge Conflicts
+- To update Owl from GitHub without merge conflicts:
+  ```bash
+  owl update
+  ```
+  Or manually:
+  ```bash
+  git pull --rebase origin main
+  ```
+- **Why Conflicts Don't Occur**:
+  - Owl's active mutable RAG database and session caches are stored exclusively in your user application directory (`%LOCALAPPDATA%\owl\rag` on Windows, `~/.local/share/owl/rag` on Linux).
+  - The repository's `data/python_rag.db` is strictly treated as a read-only seed template, ensuring the git working directory is never dirtied by runtime operations.

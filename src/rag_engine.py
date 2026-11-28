@@ -62,6 +62,13 @@ class LocalVectorDB:
             db_dir = os.path.join(data_dir(), "rag")
             os.makedirs(db_dir, exist_ok=True)
             self.db_path = os.path.join(db_dir, "python_rag.db")
+            seed_path = os.path.join(project_root(), "data", "python_rag.db")
+            if not os.path.exists(self.db_path) and os.path.exists(seed_path):
+                import shutil
+                try:
+                    shutil.copy2(seed_path, self.db_path)
+                except Exception:
+                    pass
         else:
             self.db_path = db_path
             parent = os.path.dirname(db_path)
