@@ -172,6 +172,31 @@ def match_model(target: str, available: list) -> str:
     return available[0]
 
 
+def _get_lmstudio_models():
+    """Returns (is_running, list_of_model_ids) from LM Studio."""
+    try:
+        req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
+        with _local_opener().open(req, timeout=1.2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+            if models:
+                return True, models
+            # LM Studio 0.3+ lists downloaded (unloaded) models under /api/v0/models
+            try:
+                req_v0 = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/api/v0/models")
+                with _local_opener().open(req_v0, timeout=1.2) as resp_v0:
+                    data_v0 = json.loads(resp_v0.read().decode("utf-8"))
+                    v0_list = data_v0.get("data", []) if isinstance(data_v0, dict) else data_v0
+                    models_v0 = [m.get("id") for m in v0_list if isinstance(m, dict) and m.get("id") and m.get("type") != "embeddings"]
+                    if models_v0:
+                        return True, models_v0
+            except Exception:
+                pass
+            return True, []
+    except Exception:
+        return False, []
+
+
 def detect_backend():
     """Detects whether LM Studio or Ollama is available locally.
     Returns ('lmstudio' | 'ollama', model_name, endpoint_url)
@@ -179,16 +204,10 @@ def detect_backend():
     configured_model = os.environ.get("OWL_MODEL") or load_config().get("model") or ""
 
     # 1. Check LM Studio (port 1234)
-    try:
-        req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
-        with _local_opener().open(req, timeout=1.2) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-            if models:
-                chosen = match_model(configured_model, models)
-                return "lmstudio", chosen, LMSTUDIO_URL
-    except Exception:
-        pass
+    lms_running, lms_models = _get_lmstudio_models()
+    if lms_running and lms_models:
+        chosen = match_model(configured_model, lms_models)
+        return "lmstudio", chosen, LMSTUDIO_URL
 
     # 2. Check Ollama (port 11434)
     try:
@@ -239,43 +258,37 @@ def ensure_model():
     backend, model, _ = detect_backend()
 
     # 1. LM Studio check
-    if backend == "lmstudio":
-        try:
-            req = urllib.request.Request(f"http://{LMSTUDIO_HOST}:{LMSTUDIO_PORT}/v1/models")
-            with _local_opener().open(req, timeout=1.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-                if models:
-                    chosen = match_model(model, models)
-                    return True, f"LM Studio model '{chosen}' ready"
-        except Exception:
-            pass
+    lms_running, lms_models = _get_lmstudio_models()
+    if lms_running and lms_models:
+        chosen = match_model(model, lms_models)
+        return True, f"LM Studio model '{chosen}' ready"
 
     # 2. Ollama HTTP check (with daemon auto-start)
+    ollama_running = False
     try:
         req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
         with _local_opener().open(req, timeout=1.2) as resp:
+            ollama_running = True
             data = json.loads(resp.read().decode("utf-8"))
             models = [m.get("name") for m in data.get("models", []) if m.get("name")]
             if models:
                 chosen = match_model(model, models)
                 return True, f"Ollama model '{chosen}' ready"
-            return False, f"Ollama is running, but no models are downloaded yet. Run 'ollama pull {model}'."
     except Exception:
         if ensure_ollama_daemon():
             try:
                 req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags")
                 with _local_opener().open(req, timeout=1.5) as resp:
+                    ollama_running = True
                     data = json.loads(resp.read().decode("utf-8"))
                     models = [m.get("name") for m in data.get("models", []) if m.get("name")]
                     if models:
                         chosen = match_model(model, models)
                         return True, f"Ollama model '{chosen}' ready"
-                    return False, f"Ollama is running, but no models are downloaded yet. Run 'ollama pull {model}'."
             except Exception:
                 pass
 
-    # 3. Ollama CLI fallback
+    # 3. Ollama CLI fallback (check even if HTTP /api/tags returned empty)
     ollama_bin = find_ollama()
     if ollama_bin:
         try:
@@ -291,9 +304,21 @@ def ensure_model():
             if lines:
                 chosen = match_model(model, lines)
                 return True, f"Ollama model '{chosen}' ready"
-            return False, f"Ollama is installed, but no models are downloaded yet. Run 'ollama pull {model}'."
         except Exception:
             pass
+
+    if lms_running:
+        return False, (
+            f"LM Studio is running at {LMSTUDIO_HOST}:{LMSTUDIO_PORT}, but no model is loaded. "
+            f"Load '{model}' in LM Studio's Local Server tab."
+        )
+
+    if ollama_running or ollama_bin:
+        return False, (
+            f"Ollama is running at {OLLAMA_HOST}:{OLLAMA_PORT}, but no models were found in Ollama.\n"
+            f"• If using Ollama: run 'ollama pull {model}' in your terminal.\n"
+            f"• If using LM Studio: start its Local Server on port {LMSTUDIO_PORT} and load '{model}'."
+        )
 
     return False, f"Local AI model server not detected at {LMSTUDIO_HOST}:{LMSTUDIO_PORT} or {OLLAMA_HOST}:{OLLAMA_PORT}."
 
