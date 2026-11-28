@@ -157,10 +157,23 @@ class OwlWindow:
         self.input_canvas.pack(fill="x", side="bottom")
 
         self.placeholder = "ASK OWL"
+        self.max_input_lines = 8
+        self._input_lines = 1
+        self._input_scrollable = False
+        self.entry_scroll = tk.Scrollbar(
+            self.input_canvas,
+            orient="vertical",
+            bg="#21262d",
+            troughcolor="#161b22",
+            activebackground="#58a6ff",
+            relief="flat",
+            bd=0,
+            width=10,
+        )
         self.entry = tk.Text(
             self.input_canvas,
             height=1,
-            wrap="none",
+            wrap="word",
             bg="#161b22",
             fg="#8b949e",
             insertbackground="#ffffff",
@@ -173,15 +186,24 @@ class OwlWindow:
             font=self.entry_font,
             exportselection=False,
             undo=True,
+            yscrollcommand=self.entry_scroll.set,
         )
+        self.entry_scroll.configure(command=self.entry.yview)
         self.entry.insert("1.0", self.placeholder)
         self.entry.bind("<Return>", self.on_send)
         self.entry.bind("<KP_Enter>", self.on_send)
+        self.entry.bind("<Shift-Return>", self.on_shift_return)
         self.entry.bind("<Tab>", lambda _e: "break")
         self.entry.bind("<FocusIn>", self.on_focus_in)
         self.entry.bind("<FocusOut>", self.on_focus_out)
         self.entry.bind("<KeyRelease>", self.on_entry_key)
+        self.entry.bind("<<Paste>>", self.on_entry_paste)
+        self.entry.bind("<<Cut>>", self.on_entry_paste)
+        self.entry.bind("<MouseWheel>", self.on_entry_mousewheel)
+        self.entry.bind("<Button-4>", self.on_entry_mousewheel)
+        self.entry.bind("<Button-5>", self.on_entry_mousewheel)
         self.entry_window = None
+        self.entry_scroll_window = None
 
         self.canvas.bind("<Configure>", self.on_resize)
         self.canvas.bind("<MouseWheel>", self.on_mousewheel)
@@ -268,9 +290,9 @@ class OwlWindow:
             outline="#30363d",
             tags="input_chrome",
         )
-        # Send button icon on the right
+        # Send button icon on the bottom-right of the pill (centered when 1 line)
         btn_x = width - pad_x - 24
-        btn_y = height / 2
+        btn_y = height - pad_y - 27
         send_btn = canvas.create_text(
             btn_x,
             btn_y,
@@ -284,7 +306,10 @@ class OwlWindow:
         canvas.tag_bind(send_btn, "<Enter>", lambda e: canvas.itemconfigure(send_btn, fill="#79c0ff"))
         canvas.tag_bind(send_btn, "<Leave>", lambda e: canvas.itemconfigure(send_btn, fill="#58a6ff"))
 
-        entry_width = max(width - (pad_x + 18) * 2 - 36, 80)
+        scroll_reserve = 14 if self._input_scrollable else 0
+        entry_width = max(width - (pad_x + 18) * 2 - 36 - scroll_reserve, 80)
+        line_h = max(self.font_body.metrics("linespace"), 20)
+        entry_height = max(line_h + 2, self._input_lines * line_h + 2)
         if self.entry_window is None:
             self.entry_window = canvas.create_window(
                 pad_x + 18,
@@ -294,13 +319,73 @@ class OwlWindow:
             )
         else:
             canvas.coords(self.entry_window, pad_x + 18, height / 2)
-        canvas.itemconfigure(self.entry_window, width=entry_width)
+        canvas.itemconfigure(self.entry_window, width=entry_width, height=entry_height)
 
-    def on_entry_key(self, _event=None):
+        if self._input_scrollable:
+            sb_x = pad_x + 18 + entry_width + 4
+            if self.entry_scroll_window is None:
+                self.entry_scroll_window = canvas.create_window(
+                    sb_x,
+                    height / 2,
+                    window=self.entry_scroll,
+                    anchor="w",
+                    height=entry_height,
+                )
+            else:
+                canvas.coords(self.entry_scroll_window, sb_x, height / 2)
+                canvas.itemconfigure(self.entry_scroll_window, height=entry_height, state="normal")
+        elif self.entry_scroll_window is not None:
+            canvas.itemconfigure(self.entry_scroll_window, state="hidden")
+
+        if _event is not None:
+            self.root.after_idle(self.update_input_height)
+
+    def _measure_input_lines(self):
+        try:
+            res = self.entry.count("1.0", "end", "displaylines")
+            if res and res[0]:
+                return int(res[0])
+        except Exception:
+            pass
+        text = self.entry.get("1.0", "end-1c")
+        return max(1, text.count("\n") + 1)
+
+    def update_input_height(self, _event=None):
+        raw_lines = self._measure_input_lines()
+        lines = max(1, min(self.max_input_lines, raw_lines))
+        scrollable = raw_lines > self.max_input_lines
+        if lines != self._input_lines or scrollable != self._input_scrollable:
+            self._input_lines = lines
+            self._input_scrollable = scrollable
+            self.entry.configure(height=lines)
+            line_h = max(self.font_body.metrics("linespace"), 20)
+            target_h = 86 + (lines - 1) * line_h
+            self.input_canvas.configure(height=target_h)
+            self.draw_input_bar()
         try:
             self.entry.see("insert")
         except Exception:
             pass
+
+    def on_entry_key(self, _event=None):
+        self.root.after_idle(self.update_input_height)
+
+    def on_entry_paste(self, _event=None):
+        self.root.after_idle(self.update_input_height)
+
+    def on_shift_return(self, _event=None):
+        self.entry.insert("insert", "\n")
+        self.root.after_idle(self.update_input_height)
+        return "break"
+
+    def on_entry_mousewheel(self, event):
+        if not self._input_scrollable:
+            return "break"
+        if event.num == 4 or event.delta > 0:
+            self.entry.yview_scroll(-2, "units")
+        else:
+            self.entry.yview_scroll(2, "units")
+        return "break"
 
     def on_resize(self, _event=None):
         self.draw_background()
@@ -526,18 +611,21 @@ class OwlWindow:
         if self.entry.get("1.0", "end-1c") == self.placeholder:
             self.entry.delete("1.0", "end")
             self.entry.configure(fg="#f5f5f5")
+            self.update_input_height()
 
     def on_focus_out(self, _event=None):
         if not self.entry.get("1.0", "end-1c").strip():
             self.entry.delete("1.0", "end")
             self.entry.insert("1.0", self.placeholder)
             self.entry.configure(fg="#6f6f6f")
+            self.update_input_height()
 
     def on_send(self, _event=None):
         text = self.entry.get("1.0", "end-1c").strip()
         if not text or text == self.placeholder:
             return "break"
         self.entry.delete("1.0", "end")
+        self.update_input_height()
         self.user_scrolled_up = False
         self.ui_queue.put(("add", text, "user"))
         self.work_queue.put({"type": "chat", "text": text})
