@@ -2,7 +2,7 @@ param(
     [string]$Action = "start"
 )
 
-function Get-OwlPython {
+function global:Get-OwlPython {
     if ($env:OWL_PYTHON -and (Test-Path $env:OWL_PYTHON)) {
         return $env:OWL_PYTHON
     }
@@ -13,7 +13,22 @@ function Get-OwlPython {
     return "python"
 }
 
-function Stop-OwlSession {
+function global:Stop-OwlSidecarGracefully {
+    if (-not $env:OWL_SESSION_DIR) { return }
+    $stopPath = Join-Path $env:OWL_SESSION_DIR "stop"
+    try { Set-Content -Path $stopPath -Value "1" -ErrorAction SilentlyContinue } catch { }
+    $pidFile = Join-Path $env:OWL_SESSION_DIR "sidecar.pid"
+    if (-not (Test-Path $pidFile)) { return }
+    $sidecarPid = Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $sidecarPid) { return }
+    for ($i = 0; $i -lt 50; $i++) {
+        if (-not (Get-Process -Id ([int]$sidecarPid) -ErrorAction SilentlyContinue)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    Stop-Process -Id ([int]$sidecarPid) -Force -ErrorAction SilentlyContinue
+}
+
+function global:Stop-OwlSession {
     if (-not $global:_OWL_ACTIVE) {
         return
     }
@@ -27,16 +42,7 @@ function Stop-OwlSession {
     try { Stop-Transcript | Out-Null } catch { }
 
     if ($env:OWL_SESSION_DIR) {
-        $stopPath = Join-Path $env:OWL_SESSION_DIR "stop"
-        try { Set-Content -Path $stopPath -Value "1" -ErrorAction SilentlyContinue } catch { }
-        $pidFile = Join-Path $env:OWL_SESSION_DIR "sidecar.pid"
-        if (Test-Path $pidFile) {
-            $sidecarPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-            if ($sidecarPid) {
-                Stop-Process -Id ([int]$sidecarPid) -Force -ErrorAction SilentlyContinue
-            }
-        }
-        Start-Sleep -Milliseconds 150
+        Stop-OwlSidecarGracefully
         Remove-Item -Recurse -Force $env:OWL_SESSION_DIR -ErrorAction SilentlyContinue
     }
 
@@ -44,12 +50,13 @@ function Stop-OwlSession {
         Unregister-Event -SourceIdentifier OwlShellExit -ErrorAction SilentlyContinue
         Remove-Variable _OWL_EXIT_JOB -Scope Global -ErrorAction SilentlyContinue
     }
+    Remove-Variable _OWL_LAST_HISTORY_ID -Scope Global -ErrorAction SilentlyContinue
 
     Remove-Item Env:OWL_SESSION_DIR -ErrorAction SilentlyContinue
     Write-Host "Owl stopped. This terminal is unchanged."
 }
 
-function Start-OwlSession {
+function global:Start-OwlSession {
     if ($global:_OWL_ACTIVE) {
         Write-Host "Owl is already watching this terminal. Type 'owl stop' or 'exit' to close it."
         return
@@ -77,7 +84,7 @@ function Start-OwlSession {
         "`"$session`"",
         "--shell-pid",
         "$PID"
-    ) -PassThru
+    ) -PassThru -WindowStyle Hidden -WorkingDirectory (Get-Location).Path
     Set-Content -Path (Join-Path $session "sidecar.pid") -Value $sidecar.Id
     Start-Sleep -Milliseconds 250
     if ($sidecar.HasExited) {
@@ -86,11 +93,17 @@ function Start-OwlSession {
     }
 
     try {
-        Start-Transcript -Path (Join-Path $session "output.log") -Append | Out-Null
+        $logPath = Join-Path $session "output.log"
+        Start-Transcript -Path $logPath -Append | Out-Null
+        if (Test-Path $logPath) {
+            Set-Content -Path (Join-Path $session "offset") -Value ((Get-Item $logPath).Length)
+        }
     } catch { }
 
     $global:_OWL_OLD_PROMPT = Get-Content function:prompt
     $global:_OWL_SKIP = $true
+    $lastInit = Get-History -Count 1 -ErrorAction SilentlyContinue
+    $global:_OWL_LAST_HISTORY_ID = if ($lastInit) { $lastInit.Id } else { 0 }
 
     function global:prompt {
         if ($global:_OWL_ACTIVE) {
@@ -105,13 +118,7 @@ function Start-OwlSession {
 
     Register-EngineEvent -SourceIdentifier PowerShell.Exiting -SupportEvent -Action {
         if ($env:OWL_SESSION_DIR) {
-            $pidFile = Join-Path $env:OWL_SESSION_DIR "sidecar.pid"
-            if (Test-Path $pidFile) {
-                $sidecarPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-                if ($sidecarPid) {
-                    Stop-Process -Id ([int]$sidecarPid) -Force -ErrorAction SilentlyContinue
-                }
-            }
+            Stop-OwlSidecarGracefully
             Remove-Item -Recurse -Force $env:OWL_SESSION_DIR -ErrorAction SilentlyContinue
         }
     } | Out-Null
@@ -122,7 +129,7 @@ function Start-OwlSession {
     Write-Host "   Type 'exit' to stop Owl and leave this shell."
 }
 
-function _owl_postexec {
+function global:_owl_postexec {
     if (-not $global:_OWL_ACTIVE -or -not $env:OWL_SESSION_DIR) {
         return
     }
@@ -135,8 +142,22 @@ function _owl_postexec {
         $global:_OWL_SKIP = $false
         return
     }
+    $trackingPath = Join-Path $env:OWL_SESSION_DIR "tracking.on"
+    if (-not (Test-Path $trackingPath)) {
+        $log = Join-Path $env:OWL_SESSION_DIR "output.log"
+        if (Test-Path $log) {
+            Set-Content -Path (Join-Path $env:OWL_SESSION_DIR "offset") -Value ((Get-Item $log).Length)
+        }
+        $lastWhenOff = Get-History -Count 1 -ErrorAction SilentlyContinue
+        if ($lastWhenOff) { $global:_OWL_LAST_HISTORY_ID = $lastWhenOff.Id }
+        return
+    }
     $last = Get-History -Count 1 -ErrorAction SilentlyContinue
     if (-not $last) { return }
+    if ($global:_OWL_LAST_HISTORY_ID -and ($last.Id -eq $global:_OWL_LAST_HISTORY_ID)) {
+        return
+    }
+    $global:_OWL_LAST_HISTORY_ID = $last.Id
     $cmd = [string]$last.CommandLine
     $lower = $cmd.Trim().ToLowerInvariant()
     if ($lower -in @("owl", "owl stop", "owl start", "exit") -or $lower.StartsWith("owl ")) {
@@ -161,6 +182,22 @@ function _owl_postexec {
     if (Test-Path $log) {
         Set-Content -Path $offsetPath -Value ((Get-Item $log).Length)
     }
+}
+
+if ($Action -in @("update-db", "update-rag", "sync-rag")) {
+    if (-not $env:OWL_ROOT) {
+        $env:OWL_ROOT = Split-Path -Parent $PSScriptRoot
+    }
+    $addonRoot = if ($env:OWL_ADDON_DIR -and (Test-Path $env:OWL_ADDON_DIR)) { $env:OWL_ADDON_DIR } else { Join-Path (Split-Path -Parent $env:OWL_ROOT) "Terminal_ai" }
+    $scraper = Join-Path $addonRoot "src\rag_scraper.py"
+    if (-not (Test-Path $scraper)) {
+        Write-Host "RAG scraper not found at $scraper" -ForegroundColor Yellow
+        return
+    }
+    $python = Get-OwlPython
+    Write-Host "Updating Owl RAG Vector Database..." -ForegroundColor Cyan
+    & $python $scraper
+    return
 }
 
 if ($Action -eq "stop") {

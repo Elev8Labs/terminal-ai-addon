@@ -4,6 +4,7 @@ include CHANGELOG.md
 include SECURITY.md
 include CONTRIBUTING.md
 include requirements.txt
+include data/python_rag.db
 include logo.png
 recursive-include src *.py
 recursive-include shell *.sh *.ps1

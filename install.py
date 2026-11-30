@@ -19,6 +19,11 @@ from paths import (
     project_root,
     save_config,
 )
+try:
+    from terminal_ai_bridge import format_solution
+except ImportError:
+    def format_solution(_category, issue, detail=""):
+        return f"{issue}\nMinimal fix: {detail}" if detail else issue
 
 MARKER_BEGIN = "# >>> owl-terminal-ai >>>"
 MARKER_END = "# <<< owl-terminal-ai <<<"
@@ -350,8 +355,8 @@ def main():
 
     if ask(
         f"Create the Owl data directory at {d_dir}",
-        "Optional. Used for a local command-name frequency file and, if you\n"
-        "allow it, a Python virtual environment. Never uploaded.",
+        "Optional. Used for local command-name statistics, session transcripts\n"
+        "saved privately on close, and a Python virtual environment. Never uploaded.",
         default=True,
     ):
         try:
@@ -437,10 +442,12 @@ def main():
     print("=" * 60)
 
     granted["capture_terminal"] = ask(
-        "Allow Owl to capture commands, working directory, and command output WHILE it is running",
-        "Required for the copilot. Data stays in a private session folder on this\n"
-        "machine and is deleted when Owl stops. It is only sent to local Ollama\n"
-        "at 127.0.0.1, never to the internet.",
+        "Allow Owl to track terminal commands, working directory, and output when enabled",
+        "Required for the copilot. The in-app tracking toggle starts OFF; Owl only\n"
+        "processes terminal events while it is ON. Session data stays in a private\n"
+        "temporary folder and is deleted when Owl stops. It is sent only to your\n"
+        "consented local model service. Suggested commands always need your\n"
+        "separate approval before Owl runs them.",
         default=True,
     )
     if granted["capture_terminal"]:

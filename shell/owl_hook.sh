@@ -17,8 +17,14 @@ _owl_root() {
 }
 
 _owl_python() {
-    if [[ -n "${OWL_PYTHON:-}" ]]; then
+    if [[ -n "${OWL_PYTHON:-}" && -x "${OWL_PYTHON}" ]]; then
         printf '%s' "$OWL_PYTHON"
+        return
+    fi
+    local root
+    root="$(_owl_root)"
+    if [[ -x "${root}/.venv/bin/python" ]]; then
+        printf '%s' "${root}/.venv/bin/python"
         return
     fi
     if command -v python3 >/dev/null 2>&1; then
@@ -73,10 +79,16 @@ _owl_deactivate() {
     if [[ -n "${OWL_SESSION_DIR:-}" && -f "${OWL_SESSION_DIR}/sidecar.pid" ]]; then
         pid="$(cat "${OWL_SESSION_DIR}/sidecar.pid" 2>/dev/null || true)"
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-            if [[ -n "${OWL_SESSION_DIR:-}" ]]; then
-                : > "${OWL_SESSION_DIR}/stop" 2>/dev/null || true
+            : > "${OWL_SESSION_DIR}/stop" 2>/dev/null || true
+            # Give Owl time to archive its transcript before the temp session is removed.
+            local _owl_wait
+            for ((_owl_wait = 0; _owl_wait < 50; _owl_wait++)); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+                kill "$pid" 2>/dev/null || true
             fi
-            kill "$pid" 2>/dev/null || true
         fi
     fi
 
@@ -96,6 +108,10 @@ _owl_on_shell_exit() {
 
 _owl_preexec() {
     [[ -n "${_OWL_ACTIVE:-}" && -n "${OWL_SESSION_DIR:-}" ]] || return 0
+    if [[ ! -f "${OWL_SESSION_DIR}/tracking.on" ]]; then
+        rm -f "${OWL_SESSION_DIR}/pending"
+        return 0
+    fi
     local log="${OWL_SESSION_DIR}/output.log"
     if [[ -f "$log" ]]; then
         wc -c < "$log" | tr -d '[:space:]' > "${OWL_SESSION_DIR}/offset"
@@ -119,6 +135,11 @@ _owl_postexec() {
 
     if [[ "${_OWL_SKIP:-}" == "1" ]]; then
         _OWL_SKIP=0
+        rm -f "${OWL_SESSION_DIR}/pending"
+        return "$status"
+    fi
+
+    if [[ ! -f "${OWL_SESSION_DIR}/tracking.on" ]]; then
         rm -f "${OWL_SESSION_DIR}/pending"
         return "$status"
     fi
@@ -177,21 +198,19 @@ _owl_activate() {
         >/dev/null 2>>"${OWL_SESSION_DIR}/sidecar.err" &
     echo $! > "${OWL_SESSION_DIR}/sidecar.pid"
     disown $! 2>/dev/null || true
-    sleep 0.2
+    sleep 0.35
     if ! kill -0 "$(cat "${OWL_SESSION_DIR}/sidecar.pid")" 2>/dev/null; then
         echo "🦉 Owl window failed to open. See ${OWL_SESSION_DIR}/sidecar.err"
+        if [[ -s "${OWL_SESSION_DIR}/sidecar.err" ]]; then
+            tail -n 6 "${OWL_SESSION_DIR}/sidecar.err"
+        fi
         unset OWL_SESSION_DIR
         return 1
     fi
 
     exec 3>&1 4>&2
-    if command -v stdbuf >/dev/null 2>&1; then
-        exec > >(stdbuf -o0 tee -a "${OWL_SESSION_DIR}/output.log" >&3)
-        exec 2> >(stdbuf -o0 tee -a "${OWL_SESSION_DIR}/output.log" >&4)
-    else
-        exec > >(tee -a "${OWL_SESSION_DIR}/output.log" >&3)
-        exec 2> >(tee -a "${OWL_SESSION_DIR}/output.log" >&4)
-    fi
+    exec > >("$OWL_PYTHON" "${OWL_ROOT}/src/stream_capture.py" --session "${OWL_SESSION_DIR}" >&3)
+    exec 2> >("$OWL_PYTHON" "${OWL_ROOT}/src/stream_capture.py" --session "${OWL_SESSION_DIR}" >&4)
     _OWL_TEE_STARTED=1
 
     if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
@@ -221,6 +240,20 @@ _owl_activate() {
     echo "   Type 'owl stop' to close Owl and keep this shell."
     echo "   Type 'exit' to stop Owl and leave this shell."
 }
+
+if [[ "${1:-}" == "update-db" || "${1:-}" == "update-rag" || "${1:-}" == "sync-rag" ]]; then
+    root="$(_owl_root)"
+    addon_root="${OWL_ADDON_DIR:-$(dirname "$root")/Terminal_ai}"
+    scraper="${addon_root}/src/rag_scraper.py"
+    if [[ ! -f "$scraper" ]]; then
+        echo "🦉 RAG scraper not found at $scraper"
+        return 1
+    fi
+    python="$(_owl_python)"
+    echo "🦉 Updating Owl RAG Vector Database..."
+    "$python" "$scraper"
+    return 0
+fi
 
 if [[ "${1:-}" == "stop" ]]; then
     if [[ -z "${_OWL_ACTIVE:-}" ]]; then

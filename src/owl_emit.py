@@ -63,6 +63,21 @@ def main():
     offset = read_offset(os.path.join(session, "offset"))
     output, end = slice_output(os.path.join(session, "output.log"), offset)
 
+    # Filter out PowerShell transcript header if present
+    if "Windows PowerShell transcript start" in output:
+        parts = output.split("**********************")
+        if len(parts) >= 3:
+            output = parts[-1].strip()
+        else:
+            header_keys = (
+                "transcript start", "Start time:", "Username:", "RunAs User:",
+                "Configuration Name:", "Machine:", "Host Application:",
+                "Process ID:", "PSVersion:", "PSEdition:", "PSCompatibleVersions:",
+                "BuildVersion:", "CLRVersion:", "WSManStackVersion:", "**********************",
+            )
+            lines = [line for line in output.splitlines() if not any(k in line for k in header_keys)]
+            output = "\n".join(lines).strip()
+
     event = {
         "cmd": cmd,
         "cwd": cwd,

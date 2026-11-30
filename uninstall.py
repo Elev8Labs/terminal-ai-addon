@@ -8,6 +8,11 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
 from paths import config_dir, config_path, data_dir, env_script_path, is_windows, load_config
+try:
+    from terminal_ai_bridge import format_solution
+except ImportError:
+    def format_solution(_category, issue, detail=""):
+        return f"{issue}\nMinimal fix: {detail}" if detail else issue
 
 MARKER_BEGIN = "# >>> owl-terminal-ai >>>"
 MARKER_END = "# <<< owl-terminal-ai <<<"

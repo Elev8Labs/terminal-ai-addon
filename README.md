@@ -25,6 +25,7 @@ Owl talks only to a **local** [Ollama](https://ollama.com) server at `127.0.0.1`
 - **Cross-Platform**: Works on Linux (bash/zsh) and Windows (PowerShell)
 - **Permission-Based**: Asks for consent before making any system changes
 - **Clean Uninstall**: Easy removal of all changes with confirmation
+- **Python-Aware Help**: Bundled guardrails and an offline Python documentation index
 
 ## 📋 Table of Contents
 
@@ -77,12 +78,12 @@ The installer performs prerequisite checks and asks for permission **before** ma
 The installer will ask, one by one, whether Owl may:
 
 1. **Create config directory** - Stores your permission choices and Python path (no command history)
-2. **Create data directory** - Optional local command-name statistics
+2. **Create data directory** - Optional local statistics, private session transcripts, and virtual environment
 3. **Create Python virtual environment** - Keeps Owl's packages isolated from system Python
 4. **Install Python packages** - Installs Pillow via pip (requires network unless cached)
 5. **Add owl command to shell** - Modifies your shell startup file (.bashrc, .zshrc, or PowerShell profile)
 6. **Set PowerShell execution policy** (Windows only) - If scripts are blocked
-7. **Capture terminal activity** - Required: captures commands, cwd, and output while Owl runs
+7. **Track terminal activity** - Required permission for the in-app toggle; tracking starts off and only sends events to Owl when enabled
 8. **Access local Ollama** - Required: talks to 127.0.0.1 only for AI responses
 9. **Download the model** - Optional: runs `ollama pull` if model is missing (uses network)
 10. **Scan PATH for commands** - Optional: builds local command database for suggestions
@@ -156,11 +157,13 @@ The uninstaller will:
 
 - No accounts, telemetry, or remote APIs.
 - Chat goes only to `http://127.0.0.1:11434`. HTTP proxies are ignored for that traffic so a proxy cannot see your commands.
-- Session logs live in a private temp folder (mode `700` on Unix) and are deleted when Owl stops.
+- Raw terminal-capture logs live in a private temp folder (mode `700` on Unix) and are deleted when Owl stops.
+- If you grant data-directory access during install, Owl saves the conversation and captured terminal activity on close to `~/.local/share/owl/conversations/` (private directory and `600` text files on Unix; `%LOCALAPPDATA%\owl\conversations\` on Windows).
+- Workspace context is read-only and limited to eligible source/text files directly inside the folder where Owl started. Owl does not scan subfolders, parent folders, or follow file symlinks.
 - Command-name stats, if you allowed them, stay in your user data directory and are gitignored.
 - The installer never writes your home path into files that belong in git.
 
-Do not commit `data/*.json`, session logs, or `~/.config/owl`.
+Do not commit `data/*.json`, temporary session logs, saved conversation transcripts, or `~/.config/owl`.
 
 ## Offline Model
 
@@ -189,6 +192,17 @@ Once Owl is installed and your shell is reloaded:
    - `owl stop` - Closes Owl, keeps your shell running
    - `exit` - Closes Owl and exits the shell
 
+Owl reads eligible `.md`, `.txt`, and source/config files directly in the
+folder where it started, without scanning subfolders or parent folders. Start
+Owl from a different folder to change this boundary. If data-directory access
+was granted, closing Owl saves one `.txt` transcript for that session.
+
+Terminal tracking starts **off**. Turn it on with the top-bar button to share
+terminal commands and output with Owl. If a tracked command shows an issue, Owl
+may suggest a one-line fix. Each suggested command gets its own approval dialog;
+Owl runs it once in the failed command's folder only after you select **Run once**.
+Command chains, pipelines, and redirection are blocked in these suggestions.
+
 ## Privacy
 
 Owl is designed with privacy as a core principle:
@@ -196,12 +210,12 @@ Owl is designed with privacy as a core principle:
 - **No accounts**: No sign-up, no authentication required
 - **No telemetry**: No usage statistics or analytics are collected
 - **Local-only**: All data stays on your machine
-- **Session isolation**: Session logs are stored in private temp directories (mode 700)
-- **Auto-cleanup**: Session logs are deleted when Owl stops
+- **Session isolation**: Raw terminal logs are stored in private temp directories (mode 700)
+- **Auto-cleanup**: Raw terminal logs are deleted when Owl stops; an optional private transcript is retained locally
 - **Proxy bypass**: HTTP proxy settings are ignored for local Ollama traffic
 - **Transparent**: All data flows are clearly documented
 
-**What is NOT sent anywhere:**
+**What is not sent outside your machine:**
 - Terminal command history
 - Command output
 - Working directory
@@ -209,7 +223,7 @@ Owl is designed with privacy as a core principle:
 - AI responses
 
 **What IS sent locally:**
-- Context (commands, output) to local Ollama at 127.0.0.1 only
+- Context (commands, output, and eligible files directly in Owl's launch folder) to local Ollama at 127.0.0.1 only
 - This never leaves your machine
 
 ## Security
@@ -220,7 +234,7 @@ Key security features:
 - Local-only operation (127.0.0.1 only)
 - Restricted file permissions (mode 600/700)
 - No remote code execution
-- No arbitrary command execution from AI
+- No AI-suggested command runs without a separate user approval
 - Clear permission model
 - Easy uninstall with full cleanup
 

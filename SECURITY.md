@@ -21,8 +21,9 @@ Owl is designed with security and privacy as core principles:
 - All terminal command history stays local
 - No telemetry or analytics
 - No remote API calls except to local Ollama (127.0.0.1)
-- Session logs are stored in private directories (mode 700)
-- Session logs are deleted when Owl stops
+- Raw terminal-capture logs are stored in private temporary directories (mode 700) and deleted when Owl stops
+- If data-directory access is granted, a plain-text conversation archive is saved on clean close under the local Owl data directory (`conversations`, mode 700; files mode 600 on Unix). It contains chat, captured terminal activity, and the names of workspace files Owl read.
+- Workspace file reads are restricted to regular, non-symlink files directly inside Owl's launch directory, from an explicit source/text extension allowlist. Owl never scans parent or child folders.
 
 ### Network Security
 - Only communicates with local Ollama at 127.0.0.1:11434
@@ -37,9 +38,12 @@ Owl is designed with security and privacy as core principles:
 - User data directories are gitignored
 
 ### Code Execution
-- Only runs commands explicitly typed by the user
-- Does not execute arbitrary code from AI responses
-- AI responses are displayed only, not executed
+- Terminal input/output tracking starts off and is controlled by the Owl window toggle
+- When tracking is off, Owl ignores terminal events; on PowerShell, the host's transcript remains in the private temporary session folder and is deleted on close
+- AI suggestions are never executed automatically
+- Each suggested command requires a separate user confirmation that displays its exact text and working directory
+- Suggestions are limited to one command per approval; command chains, pipes, and redirection are rejected
+- Approved commands run once in a separate local non-interactive shell; Owl does not inject commands into the user's interactive shell
 - Shell hooks are clearly marked and can be easily removed
 
 ### Installation Security

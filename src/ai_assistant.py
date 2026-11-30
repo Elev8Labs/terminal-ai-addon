@@ -6,6 +6,11 @@ import urllib.request
 
 from consent import allowed
 
+try:
+    import terminal_ai_bridge as _bridge
+except ImportError:
+    _bridge = None
+
 MODEL_NAME = "elev8labshq/owl"
 MAX_MODEL_OUTPUT = 4000
 MAX_ACTIONS_IN_PROMPT = 40
@@ -20,7 +25,7 @@ def _local_opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def ensure_model():
+def _ensure_model_fallback():
     """Make sure a local Ollama copy of Owl is present. Never pull unless consented."""
     if not allowed("local_ollama"):
         return False, "Local Ollama access was not granted during install."
@@ -52,6 +57,54 @@ def ensure_model():
         f"Model '{MODEL_NAME}' is not installed. Owl stays offline unless you pull it yourself "
         f"with: ollama pull {MODEL_NAME}",
     )
+
+
+def ensure_model(on_status=None, on_confirm=None):
+    if _bridge is not None:
+        return _bridge.ensure_model(
+            fallback=_ensure_model_fallback,
+            on_status=on_status,
+            on_confirm=on_confirm,
+        )
+    return _ensure_model_fallback()
+
+
+def get_model_name():
+    if _bridge is not None:
+        return _bridge.get_model_name()
+    return MODEL_NAME
+
+
+def list_ollama_models():
+    if _bridge is not None:
+        return _bridge.list_ollama_models()
+    return [], "Ollama model management is unavailable."
+
+
+def select_ollama_model(model_name):
+    if _bridge is not None:
+        return _bridge.select_ollama_model(model_name)
+    return False, "Ollama model management is unavailable."
+
+
+def pull_ollama_model(model_name, on_status=None, on_confirm=None):
+    if _bridge is not None:
+        return _bridge.pull_ollama_model(
+            model_name, on_status=on_status, on_confirm=on_confirm
+        )
+    return False, "Ollama model management is unavailable."
+
+
+def addon_summary():
+    if _bridge is not None:
+        return _bridge.addon_summary()
+    return "standalone base"
+
+
+def format_solution(category, issue, detail=""):
+    if _bridge is not None:
+        return _bridge.format_solution(category, issue, detail)
+    return f"{issue}\nMinimal fix: {detail}" if detail else issue
 
 
 def _clip(text, limit):
@@ -97,6 +150,8 @@ class SessionMemory:
         self.messages.append({"role": "assistant", "content": content})
 
     def build_messages(self):
+        if _bridge is not None:
+            return _bridge.build_messages(self, SYSTEM_PROMPT, MAX_CHAT_MESSAGES)
         system = (
             SYSTEM_PROMPT
             + "\n\nSession command history:\n"
@@ -120,7 +175,7 @@ Do not request or send data off this machine.
 """
 
 
-def stream_chat(messages):
+def _stream_chat_fallback(messages):
     if not allowed("local_ollama"):
         yield "Local Ollama access was not granted during install."
         return
@@ -179,6 +234,13 @@ def stream_chat(messages):
     stdout, _ = proc.communicate(prompt)
     if stdout:
         yield stdout
+
+
+def stream_chat(messages):
+    if _bridge is not None:
+        yield from _bridge.stream_chat(messages, fallback=_stream_chat_fallback)
+        return
+    yield from _stream_chat_fallback(messages)
 
 
 if __name__ == "__main__":
